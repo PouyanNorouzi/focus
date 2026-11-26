@@ -1,0 +1,4 @@
+# Ruff config. OpenCode's built-in formatter only runs on .py files when a
+# ruff command and a Ruff config or dependency declaration are present.
+[tool.ruff]
+line-length = 88
