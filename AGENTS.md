@@ -1,0 +1,40 @@
+# AGENTS.md
+
+## What this is
+`focus` is a calendar-driven distraction blocker for one user on Arch Linux + Hyprland + Waybar + Zen Browser. When a focus block on Google Calendar starts, blocked websites and apps turn off by themselves. When it ends, they come back. Full design: `docs/design.md`. Read it before changing anything, and do not contradict it.
+
+## Parts
+- `focusd`: root systemd service. Polls the iCal link about once a minute, decides locked or open, enforces it.
+- `focus`: CLI that talks to `focusd` over a local socket. Commands: `status` (add `--json` for Waybar), `override youtube`, `on [minutes]`.
+- Config: root-owned TOML with the calendar URL, the title keywords that mean "lock", and the category lists.
+- Waybar: a custom module that runs `focus status --json`.
+
+## Rules that matter
+- Python 3. Use an iCal library that handles recurring events. Keep dependencies small and available on Arch.
+- The calendar link is read-only iCal. It has no event colors, so match blocks by title keywords, case-insensitive. Never hard-code the URL or any secret in the repo.
+- Locking blocks: job search, French, project, workout. Everything else is open. If blocks overlap, any locking block wins. Ignore the Work calendar.
+- Only YouTube is overridable. Every other blocked site and app is hard-locked for the whole block. The override opens YouTube only, and ends at the block's end or after 30 minutes, whichever is first.
+- Override friction: a 5 minute wait plus a typed reason, logged to a file. Make these numbers config values.
+- There is no command that lowers a hard-lock. The socket accepts only `status`, `override youtube` and `on`. No manual off during a calendar lock. Stopping the service with root is the emergency exit.
+- Blocking sites: edit only the lines between marker comments that `focusd` owns in the hosts file. List every YouTube variant by hand (hosts files have no wildcards). Blocking apps: stop Steam and Lutris and the games they launch while locked. No other launchers.
+- Never block nytimes.com. NYT games are handled by LeechBlock in the browser.
+- Failure behavior: if the calendar fetch fails, use the last good copy; if there is nothing cached, stay open. On service start or stop, reconcile the hosts file so a crash never leaves stale entries.
+
+## Safety (important)
+- Never write to the real `/etc/hosts`, install a systemd unit, or run anything with sudo unless the user says so in this session. During development, point the hosts writer at a temp file via config or an environment variable.
+- Do not add sudoers entries. Do not make anything passwordless.
+- Keep the root-facing code small and easy to read. Flag any code that runs as root or edits system files so the user can review it by hand.
+- Do not put API keys, calendar URLs or passwords in files, logs or commit messages.
+
+## How to work
+- Do one milestone at a time and stop for review after each:
+  1. Parse the iCal link and print "locked or open, until when" from titles.
+  2. Hosts-file writer against a temp file.
+  3. Steam and Lutris process watcher.
+  4. `focusd` service and `focus` CLI, including the YouTube override.
+  5. Waybar JSON output.
+  6. Root-owned install and the real hosts file (only with the user's go-ahead).
+- Write tests for the calendar logic (overlaps, recurring events, fetch failure) and the hosts-file reconcile step. Run them before saying a milestone is done.
+- Keep the core (daemon plus CLI) separate from any front end. A GUI comes later and is out of scope now.
+- Out of scope: the phone, a GUI, other launchers, other operating systems, editing the calendar, analytics.
+- Prefer small, plain code over clever code. If something in the design is unclear or seems wrong, ask instead of guessing.

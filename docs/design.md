@@ -1,0 +1,79 @@
+# Focus app: calendar-driven blocker (design)
+
+Status: draft for approval. Nothing is built yet.
+Working name: `focus` (service: `focusd`).
+
+## Intent and why
+Pouyan wants to follow a strict schedule on days off and be able to completely lock in when needed. He already color-codes time blocks on Google Calendar. This app makes the calendar the single source of truth: when a focus block starts, distractions on his computer turn off by themselves, and when it ends they come back. Nobody has to remember to run a command or decide in the moment.
+
+The setup is new, so there is no history of what pulls him away. The need is stated, not yet proven by failures. Treat the first weeks as a test (see Success).
+
+## Goals
+- Blocking starts and stops automatically from calendar blocks, on his Arch + Hyprland computer.
+- Block websites: YouTube, Twitch, uflix.cc (and mirrors as they appear), daily games, plus Netflix, social media and similar.
+- Block apps: Steam and Lutris (no other launchers) by stopping their processes during a block.
+- Two kinds of category: hard-lock (cannot be opened during a block) and overridable. YouTube is the only overridable item. Overriding YouTube opens YouTube and nothing else.
+- Waybar shows the current state and when it changes.
+- A CLI for status and the YouTube override.
+
+## Non-goals (for now)
+- The Android phone. He is fine with it.
+- A GUI. Wanted later, out of scope now. Keep the core (daemon plus CLI) separate from any front end so a GUI can be added without a rewrite.
+- Other game launchers, other operating systems, editing the calendar, usage analytics (ActivityWatch covers that separately).
+- NYT games (Wordle, Connections, Strands, Mini). The hosts file cannot block nytimes.com/games without blocking the news. LeechBlock NG in the browser keeps handling those.
+
+## Anti-goals (my proposal)
+- A crash, bad config or lost network must never leave him locked out of the whole internet or with a broken hosts file or DNS.
+- It must not block things he needs for the work itself (job boards, documentation, his own project sites).
+- A weak moment must not be able to defeat a hard-lock with one easy command.
+
+## Constraints
+- Platform: Arch Linux, Hyprland, Waybar, Zen Browser (separate "Focus" profile exists), LeechBlock NG stays alongside.
+- Calendar source: the Google Calendar private iCal link (read-only, no OAuth). iCal does not carry event colors, so matching is by event title, not color.
+- The hosts file cannot do wildcards or paths. Each YouTube host variant (youtube.com, www, m, music, youtu.be, youtube-nocookie and so on) has to be listed. Browser tabs and DNS caches may keep working until reloaded or flushed.
+- Enforcement needs root. Do not make anything passwordless via sudoers while it lives in the home folder. Install root-owned.
+- His shifts live on a separate "Work" calendar and change weekly. The app reads only his main calendar of focus blocks.
+
+## Approaches considered
+- A. Grow the current bash `focus` script with a systemd timer. Fastest, but categories and overrides get awkward in bash and hosts-file lists are hand-maintained.
+- B. Small Python service with a config file (root systemd service, TOML categories, CLI over a socket, Waybar JSON). Cleaner, makes the override a real feature, easy to extend and to put a GUI on later. **Chosen by Pouyan.**
+- C. B plus a local DNS blocker (dnsmasq) in place of the hosts file. Catches every subdomain but adds moving parts and can break DNS if misconfigured. Possible later swap if YouTube variants keep leaking.
+
+## Design (approach B)
+Parts:
+1. `focusd`: root systemd service. Polls the iCal link about once a minute, keeps the last good copy, decides the current state, and enforces it.
+2. `focus` CLI: talks to `focusd` over a local socket. Commands: `status` (human and `--json` for Waybar), `override youtube`, `on [minutes]`. No command exists to lower a hard-lock.
+3. Config: root-owned TOML (for example `/etc/focus/config.toml`) with the calendar URL, the title keywords that mean "lock", and the category lists.
+4. Waybar: a custom module that runs `focus status --json`, with a class for locked and open and a tooltip.
+
+Behavior:
+- Locking blocks (my proposal): job search, French, project, workout. Open (no blocking): wake, breakfast, lunch and other meals, flex, get ready, wind-down, and anything with no calendar block. If blocks overlap, any locking block wins.
+- At a locking block's start: hosts-file entries (inside marked lines `focusd` owns) go on for all categories, and a watcher stops Steam and Lutris (and games they launch) while locked. At its end everything is removed and the hosts file is restored.
+- YouTube override: the CLI asks, `focusd` waits, then YouTube entries come off. It ends at the block's end or after a time limit, whichever is first, and then YouTube is blocked again for the rest of the block.
+- Manual `focus on [minutes]` works any time. Manual off is not available during a calendar lock.
+- Failure behavior: if the calendar cannot be fetched, use the last good copy for events it already holds; if there is nothing cached, stay open. On start or stop of the service, reconcile the hosts file with the marked section so a crash never leaves stale entries. Stopping the service (`systemctl stop`, needs root) is the accepted emergency exit.
+
+Waybar sketch:
+```
+🔒 Project until 5:30
+🔒 Project until 5:30 (youtube open 4:50)
+🔓 Flex, locks 6:30
+```
+
+## Calls made without Pouyan (change any of these)
+- Python for the service. It fits his existing tooling; use an iCal library that handles recurring events.
+- Matching by event title keywords, because iCal has no colors.
+- Which blocks lock (list above), and ignoring the Work calendar.
+- Override friction: a 5 minute wait plus typing a short reason, logged to a file for the Friday review, lasting at most 30 minutes or until the block ends. He has not chosen this yet.
+- Manual off is blocked during a calendar lock; `systemctl stop` is the emergency exit.
+- The CLI socket allows only `status`, `override youtube` and `on`, so no password-free command can weaken a hard-lock.
+
+## Success
+- Within about a minute of a locking block starting, the blocked sites fail to load in Zen and Steam and Lutris are stopped. At the block's end everything returns.
+- Waybar shows the right state and time.
+- YouTube override works, expires on time, and touches nothing else.
+- Survives reboot. Fetch failure and a crash leave no stale blocking.
+- After a week of real use: if the same block keeps getting overridden or skipped, change the block or the category, not the person.
+
+## Left to the builder
+Code layout, exact domain and process-name lists, polling interval, Waybar JSON fields, the install script and systemd hardening, how to deal with tabs that keep working after a block starts, and tests.
