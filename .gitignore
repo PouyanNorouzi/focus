@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Test / tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime artifacts (never commit the calendar cache or any secret)
+*.ics
+.cache/
+cache/
+*.log
+
+# Local env / config with secrets (the calendar URL never goes in the repo)
+.env
+.env.*
+config.toml

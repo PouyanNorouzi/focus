@@ -1,4 +1,31 @@
-# Ruff config. OpenCode's built-in formatter only runs on .py files when a
-# ruff command and a Ruff config or dependency declaration are present.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "focus"
+version = "0.1.0"
+description = "Calendar-driven distraction blocker for one Arch + Hyprland user"
+requires-python = ">=3.11"
+dependencies = [
+    "icalendar>=6",
+    "recurring-ical-events>=3.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[project.scripts]
+focus = "focus.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["focus*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 88
