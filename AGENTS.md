@@ -31,9 +31,10 @@
   1. Parse the iCal link and print "locked or open, until when" from titles.
   2. Hosts-file writer against a temp file.
   3. Steam and Lutris process watcher.
-  4. `focusd` service and `focus` CLI, including the YouTube override.
-  5. Waybar JSON output.
-  6. Root-owned install and the real hosts file (only with the user's go-ahead).
+  4. Config file: root-owned TOML with the calendar URL, the title keywords that mean lock, the category lists, and the override friction numbers.
+  5. `focusd` service and `focus` CLI, including the YouTube override.
+  6. Waybar JSON output.
+  7. Root-owned install and the real hosts file (only with the user's go-ahead).
 - Write tests for the calendar logic (overlaps, recurring events, fetch failure) and the hosts-file reconcile step. Run them before saying a milestone is done.
 - Keep the core (daemon plus CLI) separate from any front end. A GUI comes later and is out of scope now.
 - Out of scope: the phone, a GUI, other launchers, other operating systems, editing the calendar, analytics.

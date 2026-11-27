@@ -9,9 +9,10 @@ milestones are in [`AGENTS.md`](AGENTS.md).
 
 ## Status
 
-Milestone 1 only: parse the main calendar's private iCal feed and print
-`locked`/`open` and until when. Nothing touches `/etc/hosts`, Steam, Lutris,
-systemd, or the network beyond fetching the feed.
+Milestones 1–2: parse the main calendar's private iCal feed and print
+`locked`/`open` and until when, and write/remove the `focusd` block in a hosts
+file. Nothing touches `/etc/hosts`, Steam, Lutris, systemd, or the network
+beyond fetching the feed.
 
 ## Setup
 
@@ -44,6 +45,41 @@ calendar stays out. Never commit the URL or the cache.
 .venv/bin/ruff check focus tests
 .venv/bin/ruff format --check focus tests
 ```
+
+## Hosts block (milestone 2)
+
+`focusd` owns one block of lines in a hosts file, between two markers:
+
+```
+# >>> focusd managed block — do not edit
+0.0.0.0 youtube.com
+::1 youtube.com
+0.0.0.0 www.youtube.com
+::1 www.youtube.com
+# <<< focusd managed block
+```
+
+- The block is appended at the end of the file when locked, and removed when
+  open. Every line outside the markers is preserved byte-for-byte.
+- Each host gets a `0.0.0.0` line and a `::1` line, so IPv6 cannot slip past.
+  Hosts files have no wildcards, so every variant is listed by hand in
+  `focus/blocklist.py`.
+- `youtube` is the only category an override may drop.
+- A missing, symlinked or non-regular hosts file is refused, never created.
+  Writes are atomic and keep the file's mode and owner.
+- Applying the same state twice writes nothing, so polling every minute does
+  not churn the file.
+
+Try it against a copy (never `/etc/hosts` in this milestone):
+
+```bash
+cp /etc/hosts /tmp/focus-hosts.copy
+.venv/bin/python -m focus.hosts --path /tmp/focus-hosts.copy --state locked --print
+.venv/bin/python -m focus.hosts --path /tmp/focus-hosts.copy --state open
+```
+
+`focus/hosts.py` will run as root in milestone 7, so read it by hand before
+then.
 
 ## Locking rules (milestone 1)
 
