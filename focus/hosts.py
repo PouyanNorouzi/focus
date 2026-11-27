@@ -21,6 +21,12 @@ from .blocklist import BlocklistError, hosts_for, validate_hosts
 BEGIN_MARKER = "# >>> focusd managed block — do not edit"
 END_MARKER = "# <<< focusd managed block"
 
+# The block is persistent state in a file that survives upgrades, so the
+# markers are matched by a stable prefix: rewording the full marker later
+# must not turn old entries into unowned, permanently blocking lines.
+_BEGIN_PREFIX = "# >>> focusd managed block"
+_END_PREFIX = "# <<< focusd managed block"
+
 
 class HostsError(Exception):
     """A hosts file we refuse to touch."""
@@ -47,10 +53,10 @@ def _strip(text: str) -> str:
     inside = False
     for line in text.splitlines(keepends=True):
         marker = line.strip()
-        if marker == BEGIN_MARKER:
+        if marker.startswith(_BEGIN_PREFIX):
             inside = True
             continue
-        if marker == END_MARKER:
+        if marker.startswith(_END_PREFIX):
             inside = False
             continue
         if not inside:
@@ -61,7 +67,9 @@ def _strip(text: str) -> str:
 
 
 def _newline(text: str) -> str:
-    return "\r\n" if "\r\n" in text else "\n"
+    """The file's dominant line ending, so the block does not mix styles."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
 
 
 def render(text: str, hosts: Sequence[str]) -> str:
@@ -87,10 +95,10 @@ def read_block(text: str) -> tuple[bool, list[str]]:
     hosts: list[str] = []
     for line in text.splitlines():
         marker = line.strip()
-        if marker == BEGIN_MARKER:
+        if marker.startswith(_BEGIN_PREFIX):
             present = inside = True
             continue
-        if marker == END_MARKER:
+        if marker.startswith(_END_PREFIX):
             inside = False
             continue
         if inside:
@@ -159,6 +167,7 @@ def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
             pass
         os.replace(tmp, path)
         tmp = None
+        _fsync_dir(path.parent)
     except OSError as exc:
         raise HostsError(f"cannot write {path}: {exc}") from exc
     finally:
@@ -167,6 +176,20 @@ def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Best-effort: make the rename durable, never fail the write for it."""
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -208,18 +231,20 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    if locked:
+    if locked and result.changed:
         verb = "would be written" if args.dry_run else "written"
         line = f"locked: {result.host_count} hosts {verb} to {result.path}"
-        if not result.changed:
-            line += " (no change)"
+    elif locked:
+        line = f"locked: no change ({result.host_count} hosts) in {result.path}"
     elif result.changed:
         line = f"open: block removed from {result.path}"
     else:
         line = f"open: no block to remove in {result.path}"
     print(line)
     if args.show:
-        print(result.text, end="")
+        # The file may hold bytes that are not valid UTF-8; a preview must
+        # never end in a traceback after a successful write.
+        print(result.text.encode("utf-8", "backslashreplace").decode("utf-8"), end="")
     return 0
 
 

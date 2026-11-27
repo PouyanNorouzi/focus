@@ -20,7 +20,7 @@
 - No timestamps or other changing content inside the block, so a repeated run writes nothing.
 - Ruff: line length 88, `ruff check` and `ruff format --check` must pass.
 - No calendar URL, secret or private path in code, tests, logs or commit messages.
-- `focus/hosts.py` will run as root in milestone 4: keep it small, no subprocess, no shell, no network.
+- `focus/hosts.py` will run as root in milestone 7: keep it small, no subprocess, no shell, no network.
 
 ## Review Focus
 
@@ -416,7 +416,7 @@ Expected: `ImportError: cannot import name 'apply'` (or `HostsError`).
 
 - [ ] **Step 3: Implement `apply()`**
 
-Signature and guards as above. Keep the body flat and readable: guard block, read, render, compare, dry-run return, then `_write_atomic(path, text, stat_result)`. Do not add logging in this task; the daemon owns logging in milestone 4.
+Signature and guards as above. Keep the body flat and readable: guard block, read, render, compare, dry-run return, then `_write_atomic(path, text, stat_result)`. Do not add logging in this task; the daemon owns logging in milestone 5.
 
 - [ ] **Step 4: Run the tests**
 
@@ -531,7 +531,7 @@ git commit -m "feat: add a dev-only hosts writer CLI that refuses /etc/hosts"
 
 - [ ] **Step 1: Update `README.md`**
 
-Status line becomes milestone 2 (hosts writer, still no `/etc/hosts`). Add: the exact block format with both markers, that the block is appended at the end and removed when open, that nothing outside the markers is touched, that `youtube` is the only category an override can drop, the dev command with a `/tmp` copy example, and a one-line warning that `focus/hosts.py` will run as root in milestone 4 and is worth reading by hand.
+Status line becomes milestone 2 (hosts writer, still no `/etc/hosts`). Add: the exact block format with both markers, that the block is appended at the end and removed when open, that nothing outside the markers is touched, that `youtube` is the only category an override can drop, the dev command with a `/tmp` copy example, and a one-line warning that `focus/hosts.py` will run as root in milestone 7 and is worth reading by hand.
 
 - [ ] **Step 2: Update the milestone list in `AGENTS.md`**
 

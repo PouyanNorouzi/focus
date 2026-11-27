@@ -1,5 +1,7 @@
 """Tests for the hosts-file writer: the marked block, and applying it."""
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -313,3 +315,58 @@ def test_apply_cleans_up_when_the_mode_change_fails(tmp_path, monkeypatch):
         apply(target, ["a.com"])
     assert target.read_bytes() == original
     assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts"]
+
+
+# --- hardening: the deferred minors --------------------------------------
+
+
+def test_render_uses_the_majority_newline():
+    out = render("a\nb\nc\r\n", ["x.com"])
+    assert out.endswith(
+        BEGIN_MARKER + "\n0.0.0.0 x.com\n::1 x.com\n" + END_MARKER + "\n"
+    )
+
+
+def test_render_recognises_a_reworded_marker():
+    text = BASE + "# >>> focusd managed block (v1)\n0.0.0.0 a.com\n" + END_MARKER + "\n"
+    assert render(text, []) == BASE
+
+
+def test_apply_refuses_a_directory(tmp_path):
+    with pytest.raises(HostsError, match="not a regular file"):
+        apply(tmp_path, ["a.com"])
+
+
+def test_apply_survives_a_directory_fsync_failure(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    real_fsync = os.fsync
+
+    def flaky(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "Input/output error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr("focus.hosts.os.fsync", flaky)
+    result = apply(target, ["a.com"])
+    assert result.changed is True
+    assert BEGIN_MARKER in target.read_text()
+
+
+def test_cli_reports_no_change(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    main(["--path", str(target), "--state", "locked"])
+    capsys.readouterr()
+    assert main(["--path", str(target), "--state", "locked"]) == 0
+    out = capsys.readouterr().out
+    assert "no change" in out
+    assert "written" not in out
+
+
+def test_cli_print_survives_non_utf8_bytes(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_bytes(b"127.0.0.1 localhost\n\xff\xfe\n")
+    code = main(["--path", str(target), "--state", "locked", "--dry-run", "--print"])
+    assert code == 0
+    assert "\\udcff" in capsys.readouterr().out
