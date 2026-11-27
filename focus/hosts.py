@@ -7,7 +7,12 @@ between the two marker comments.
 
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 BEGIN_MARKER = "# >>> focusd managed block — do not edit"
 END_MARKER = "# <<< focusd managed block"
@@ -15,6 +20,16 @@ END_MARKER = "# <<< focusd managed block"
 
 class HostsError(Exception):
     """A hosts file we refuse to touch."""
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    """What one reconcile did, and the text it left (or would leave)."""
+
+    changed: bool
+    path: Path
+    host_count: int
+    text: str
 
 
 def _strip(text: str) -> str:
@@ -72,3 +87,63 @@ def read_block(text: str) -> tuple[bool, list[str]]:
             if len(fields) >= 2 and fields[1] not in hosts:
                 hosts.append(fields[1])
     return present, hosts
+
+
+def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResult:
+    """Make the file's managed block match `hosts`; never write when equal."""
+    path = Path(path)
+    if not path.is_absolute():
+        raise HostsError(f"hosts path must be absolute: {path}")
+    if path.is_symlink():
+        raise HostsError(f"refusing to replace a symlink: {path}")
+    if not path.exists():
+        raise HostsError(f"hosts file does not exist: {path}")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise HostsError(f"not a regular file: {path}")
+
+    try:
+        current = path.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError as exc:
+        raise HostsError(f"cannot read {path}: {exc}") from exc
+
+    desired = render(current, hosts)
+    result = WriteResult(
+        changed=desired != current,
+        path=path,
+        host_count=len(hosts),
+        text=desired,
+    )
+    if dry_run or not result.changed:
+        return result
+
+    _write_atomic(path, desired, info)
+    return result
+
+
+def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
+    """Replace the file in one step, keeping its mode and owner."""
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".focus-hosts-")
+        with os.fdopen(
+            fd, "w", encoding="utf-8", errors="surrogateescape", newline=""
+        ) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, stat.S_IMODE(info.st_mode))
+        try:
+            os.chown(tmp, info.st_uid, info.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        tmp = None
+    except OSError as exc:
+        raise HostsError(f"cannot write {path}: {exc}") from exc
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass

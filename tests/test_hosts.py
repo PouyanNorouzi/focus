@@ -1,6 +1,10 @@
 """Tests for the hosts-file writer: the marked block, and applying it."""
 
-from focus.hosts import BEGIN_MARKER, END_MARKER, read_block, render
+from pathlib import Path
+
+import pytest
+
+from focus.hosts import BEGIN_MARKER, END_MARKER, HostsError, apply, read_block, render
 
 BASE = "127.0.0.1\tlocalhost\n::1\t\tlocalhost\n"
 
@@ -81,3 +85,92 @@ def test_read_block_on_a_plain_file():
 
 def test_render_empty_hosts_on_a_plain_file_is_a_no_op():
     assert render(BASE, []) == BASE
+
+
+# --- apply: writing the file ---------------------------------------------
+
+
+def test_apply_locks_and_unlocks_round_trip(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    first = apply(target, ["a.com"])
+    assert first.changed is True and first.host_count == 1
+    assert BEGIN_MARKER in target.read_text()
+    second = apply(target, [])
+    assert second.changed is True
+    assert target.read_text() == BASE
+
+
+def test_apply_twice_does_not_rewrite(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    apply(target, ["a.com"])
+    before = target.stat().st_ino, target.stat().st_mtime_ns
+    result = apply(target, ["a.com"])
+    assert result.changed is False
+    assert (target.stat().st_ino, target.stat().st_mtime_ns) == before
+
+
+def test_apply_open_on_a_plain_file_is_a_no_op(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    assert apply(target, []).changed is False
+    assert target.read_text() == BASE
+
+
+def test_apply_dry_run_writes_nothing(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    result = apply(target, ["a.com"], dry_run=True)
+    assert result.changed is True and BEGIN_MARKER in result.text
+    assert target.read_text() == BASE
+
+
+def test_apply_touches_nothing_else(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    other = tmp_path / "other"
+    other.write_text("keep me")
+    apply(target, ["a.com"])
+    assert other.read_text() == "keep me"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts", "other"]
+
+
+def test_apply_preserves_the_mode(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    target.chmod(0o644)
+    apply(target, ["a.com"])
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_apply_preserves_non_utf8_bytes(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_bytes(b"127.0.0.1 localhost\n\xff\xfe\n")
+    apply(target, ["a.com"])
+    data = target.read_bytes()
+    assert data.startswith(b"127.0.0.1 localhost\n\xff\xfe\n")
+
+
+def test_apply_refuses_a_symlink(tmp_path):
+    real = tmp_path / "real"
+    real.write_text(BASE)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(HostsError, match="symlink"):
+        apply(link, ["a.com"])
+    assert real.read_text() == BASE
+
+
+def test_apply_refuses_a_missing_file(tmp_path):
+    target = tmp_path / "missing"
+    with pytest.raises(HostsError):
+        apply(target, ["a.com"])
+    assert not target.exists()
+
+
+def test_apply_refuses_a_relative_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "hosts").write_text(BASE)
+    with pytest.raises(HostsError):
+        apply(Path("hosts"), ["a.com"])
