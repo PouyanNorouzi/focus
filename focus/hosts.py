@@ -7,12 +7,16 @@ between the two marker comments.
 
 from __future__ import annotations
 
+import argparse
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from .blocklist import hosts_for
 
 BEGIN_MARKER = "# >>> focusd managed block — do not edit"
 END_MARKER = "# <<< focusd managed block"
@@ -147,3 +151,61 @@ def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Development entry point: write the block to a copy, never /etc/hosts."""
+    parser = argparse.ArgumentParser(
+        prog="focus.hosts",
+        description="Development tool: write the focusd hosts block to a copy.",
+    )
+    parser.add_argument(
+        "--path",
+        required=True,
+        type=Path,
+        help="hosts file to edit (a copy; /etc/hosts is refused here)",
+    )
+    parser.add_argument("--state", required=True, choices=("locked", "open"))
+    parser.add_argument(
+        "--youtube-open",
+        action="store_true",
+        help="leave the youtube entries out, as the override does",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="show, write nothing")
+    parser.add_argument(
+        "--print", action="store_true", dest="show", help="print the resulting file"
+    )
+    args = parser.parse_args(argv)
+
+    path = args.path.expanduser()
+    if path.resolve() == Path("/etc/hosts").resolve():
+        print(
+            "refusing to write /etc/hosts; milestone 2 only targets a copy",
+            file=sys.stderr,
+        )
+        return 2
+
+    locked = args.state == "locked"
+    try:
+        result = apply(path, hosts_for(locked, args.youtube_open), dry_run=args.dry_run)
+    except HostsError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if locked:
+        verb = "would be written" if args.dry_run else "written"
+        line = f"locked: {result.host_count} hosts {verb} to {result.path}"
+        if not result.changed:
+            line += " (no change)"
+    elif result.changed:
+        line = f"open: block removed from {result.path}"
+    else:
+        line = f"open: no block to remove in {result.path}"
+    print(line)
+    if args.show:
+        print(result.text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

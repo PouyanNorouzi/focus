@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from focus.hosts import BEGIN_MARKER, END_MARKER, HostsError, apply, read_block, render
+from focus.hosts import (
+    BEGIN_MARKER,
+    END_MARKER,
+    HostsError,
+    apply,
+    main,
+    read_block,
+    render,
+)
 
 BASE = "127.0.0.1\tlocalhost\n::1\t\tlocalhost\n"
 
@@ -174,3 +182,54 @@ def test_apply_refuses_a_relative_path(tmp_path, monkeypatch):
     (tmp_path / "hosts").write_text(BASE)
     with pytest.raises(HostsError):
         apply(Path("hosts"), ["a.com"])
+
+
+# --- main: the development entry point -----------------------------------
+
+
+def test_cli_refuses_etc_hosts(tmp_path, monkeypatch, capsys):
+    def explode(*args, **kwargs):
+        raise AssertionError("apply must not be called for /etc/hosts")
+
+    monkeypatch.setattr("focus.hosts.apply", explode)
+    code = main(["--path", "/etc/hosts", "--state", "locked"])
+    assert code == 2
+    assert "refusing" in capsys.readouterr().err
+
+
+def test_cli_applies_to_a_copy(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    assert main(["--path", str(target), "--state", "locked"]) == 0
+    assert BEGIN_MARKER in target.read_text()
+    assert "written" in capsys.readouterr().out
+
+
+def test_cli_open_removes_the_block(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    main(["--path", str(target), "--state", "locked"])
+    assert main(["--path", str(target), "--state", "open"]) == 0
+    assert target.read_text() == BASE
+
+
+def test_cli_dry_run_leaves_the_file_alone(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    code = main(["--path", str(target), "--state", "locked", "--dry-run", "--print"])
+    assert code == 0
+    assert target.read_text() == BASE
+    assert BEGIN_MARKER in capsys.readouterr().out
+
+
+def test_cli_reports_a_missing_file(tmp_path, capsys):
+    assert main(["--path", str(tmp_path / "missing"), "--state", "locked"]) == 1
+    assert "missing" in capsys.readouterr().err
+
+
+def test_cli_youtube_open_drops_youtube(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    main(["--path", str(target), "--state", "locked", "--youtube-open"])
+    present, hosts = read_block(target.read_text())
+    assert present and "youtube.com" not in hosts and "twitch.tv" in hosts
