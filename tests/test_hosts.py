@@ -55,9 +55,10 @@ def test_render_removes_two_blocks():
     assert out == BASE
 
 
-def test_render_strips_an_unterminated_block_to_eof():
-    text = BASE + BEGIN_MARKER + "\n0.0.0.0 a.com\n0.0.0.0 b.com\n"
-    assert render(text, []) == BASE
+def test_render_refuses_an_unterminated_block():
+    text = BASE + BEGIN_MARKER + "\n0.0.0.0 a.com\nkeep-after\n"
+    with pytest.raises(HostsError, match="end marker"):
+        render(text, [])
 
 
 def test_render_drops_a_stray_end_marker():
@@ -233,3 +234,82 @@ def test_cli_youtube_open_drops_youtube(tmp_path, capsys):
     main(["--path", str(target), "--state", "locked", "--youtube-open"])
     present, hosts = read_block(target.read_text())
     assert present and "youtube.com" not in hosts and "twitch.tv" in hosts
+
+
+# --- apply: the file contract the render tests cannot reach --------------
+
+
+def test_apply_preserves_crlf(tmp_path):
+    target = tmp_path / "hosts"
+    original = b"127.0.0.1 localhost\r\n::1 localhost\r\n"
+    target.write_bytes(original)
+    apply(target, ["a.com"])
+    data = target.read_bytes()
+    assert data.startswith(original)
+    assert data.count(b"\n") == data.count(b"\r\n")
+    apply(target, [])
+    assert target.read_bytes() == original
+
+
+def test_apply_round_trip_without_a_trailing_newline(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_bytes(b"127.0.0.1 localhost")
+    apply(target, ["a.com"])
+    data = target.read_bytes()
+    assert data.startswith(b"127.0.0.1 localhost\n" + BEGIN_MARKER.encode())
+    apply(target, [])
+    assert target.read_bytes() == b"127.0.0.1 localhost\n"
+
+
+def test_apply_refuses_a_hostname_that_would_inject_lines(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    with pytest.raises(HostsError):
+        apply(target, ["a.com\n0.0.0.0 nytimes.com"])
+    assert target.read_text() == BASE
+
+
+def test_apply_refuses_a_bare_string_of_hosts(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    with pytest.raises(HostsError):
+        apply(target, "youtube.com")
+    assert target.read_text() == BASE
+
+
+def test_apply_dedupes_before_counting(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    result = apply(target, ["a.com", "a.com"])
+    assert result.host_count == 1
+    assert target.read_text().count("0.0.0.0 a.com") == 1
+
+
+def test_apply_leaves_the_file_alone_when_the_replace_fails(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    original = b"127.0.0.1 localhost\n"
+    target.write_bytes(original)
+
+    def boom(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("focus.hosts.os.replace", boom)
+    with pytest.raises(HostsError):
+        apply(target, ["a.com"])
+    assert target.read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts"]
+
+
+def test_apply_cleans_up_when_the_mode_change_fails(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    original = b"127.0.0.1 localhost\n"
+    target.write_bytes(original)
+
+    def boom(*args, **kwargs):
+        raise OSError(1, "Operation not permitted")
+
+    monkeypatch.setattr("focus.hosts.os.chmod", boom)
+    with pytest.raises(HostsError):
+        apply(target, ["a.com"])
+    assert target.read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts"]

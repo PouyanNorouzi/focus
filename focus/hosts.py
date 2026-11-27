@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .blocklist import hosts_for
+from .blocklist import BlocklistError, hosts_for, validate_hosts
 
 BEGIN_MARKER = "# >>> focusd managed block — do not edit"
 END_MARKER = "# <<< focusd managed block"
@@ -37,7 +37,12 @@ class WriteResult:
 
 
 def _strip(text: str) -> str:
-    """Remove every managed block, including an unterminated one."""
+    """Remove every managed block; refuse a block with no end marker.
+
+    A begin marker with no end marker means the file was hand-edited or
+    truncated. Guessing where our lines stop would delete whatever follows,
+    so we refuse and leave the file for a human.
+    """
     kept: list[str] = []
     inside = False
     for line in text.splitlines(keepends=True):
@@ -50,6 +55,8 @@ def _strip(text: str) -> str:
             continue
         if not inside:
             kept.append(line)
+    if inside:
+        raise HostsError("managed block has no end marker; fix the file by hand")
     return "".join(kept)
 
 
@@ -96,6 +103,8 @@ def read_block(text: str) -> tuple[bool, list[str]]:
 def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResult:
     """Make the file's managed block match `hosts`; never write when equal."""
     path = Path(path)
+    if isinstance(hosts, str):
+        raise HostsError("hosts must be a sequence of hostnames, not a string")
     if not path.is_absolute():
         raise HostsError(f"hosts path must be absolute: {path}")
     if path.is_symlink():
@@ -106,16 +115,25 @@ def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResul
     if not stat.S_ISREG(info.st_mode):
         raise HostsError(f"not a regular file: {path}")
 
+    # Validate here, not only in the caller: this is the function that will
+    # run as root, and a newline in a hostname would inject lines of its own.
     try:
-        current = path.read_text(encoding="utf-8", errors="surrogateescape")
+        cleaned = validate_hosts(hosts)
+    except BlocklistError as exc:
+        raise HostsError(str(exc)) from exc
+
+    try:
+        # Bytes, not read_text: universal newline translation would turn a
+        # CRLF file into LF and rewrite every line we do not own.
+        current = path.read_bytes().decode("utf-8", "surrogateescape")
     except OSError as exc:
         raise HostsError(f"cannot read {path}: {exc}") from exc
 
-    desired = render(current, hosts)
+    desired = render(current, cleaned)
     result = WriteResult(
         changed=desired != current,
         path=path,
-        host_count=len(hosts),
+        host_count=len(cleaned),
         text=desired,
     )
     if dry_run or not result.changed:
@@ -130,10 +148,8 @@ def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".focus-hosts-")
-        with os.fdopen(
-            fd, "w", encoding="utf-8", errors="surrogateescape", newline=""
-        ) as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8", "surrogateescape"))
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp, stat.S_IMODE(info.st_mode))

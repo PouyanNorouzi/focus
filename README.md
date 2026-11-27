@@ -60,13 +60,16 @@ calendar stays out. Never commit the URL or the cache.
 ```
 
 - The block is appended at the end of the file when locked, and removed when
-  open. Every line outside the markers is preserved byte-for-byte.
+  open. Every line outside the markers is preserved byte-for-byte (a file with
+  no trailing newline gains one when the block is added, and keeps it).
 - Each host gets a `0.0.0.0` line and a `::1` line, so IPv6 cannot slip past.
   Hosts files have no wildcards, so every variant is listed by hand in
   `focus/blocklist.py`.
 - `youtube` is the only category an override may drop.
 - A missing, symlinked or non-regular hosts file is refused, never created.
-  Writes are atomic and keep the file's mode and owner.
+  A managed block with no end marker is refused too, rather than guessing
+  where our lines stop and deleting what follows. Writes are atomic and keep
+  the file's mode and owner.
 - Applying the same state twice writes nothing, so polling every minute does
   not churn the file.
 
