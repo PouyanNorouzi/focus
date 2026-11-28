@@ -370,3 +370,68 @@ def test_cli_print_survives_non_utf8_bytes(tmp_path, capsys):
     code = main(["--path", str(target), "--state", "locked", "--dry-run", "--print"])
     assert code == 0
     assert "\\udcff" in capsys.readouterr().out
+
+
+def test_apply_refuses_bytes_instead_of_a_sequence(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    with pytest.raises(HostsError):
+        apply(target, b"youtube.com")
+    assert target.read_text() == BASE
+
+
+def test_read_block_refuses_an_unterminated_block():
+    text = BASE + BEGIN_MARKER + "\n0.0.0.0 a.com\nkeep-after\n"
+    with pytest.raises(HostsError, match="end marker"):
+        read_block(text)
+
+
+def test_marker_after_vertical_tab_is_part_of_the_same_line():
+    text = BASE + "# note\v" + BEGIN_MARKER + "\n127.0.0.1 local.test\n"
+    assert render(text, []) == text
+    assert read_block(text) == (False, [])
+
+
+def test_cli_dry_run_open_does_not_claim_removal(tmp_path, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    main(["--path", str(target), "--state", "locked"])
+    capsys.readouterr()
+    assert main(["--path", str(target), "--state", "open", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would be removed" in out
+    assert "block removed" not in out
+    assert BEGIN_MARKER in target.read_text()
+
+
+def test_apply_leaves_the_file_alone_when_the_write_fails(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    original = b"127.0.0.1 localhost\n"
+    target.write_bytes(original)
+    real_fsync = os.fsync
+
+    def flaky(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(5, "Input/output error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr("focus.hosts.os.fsync", flaky)
+    with pytest.raises(HostsError):
+        apply(target, ["a.com"])
+    assert target.read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts"]
+
+
+def test_apply_reports_a_stat_failure_as_hosts_error(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    real_stat = Path.stat
+
+    def flaky(self, *args, **kwargs):
+        if self == target:
+            raise OSError(5, "Input/output error")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky)
+    with pytest.raises(HostsError, match="cannot stat"):
+        apply(target, ["a.com"])

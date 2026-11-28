@@ -14,6 +14,7 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 
 from .blocklist import BlocklistError, hosts_for, validate_hosts
@@ -51,8 +52,8 @@ def _strip(text: str) -> str:
     """
     kept: list[str] = []
     inside = False
-    for line in text.splitlines(keepends=True):
-        marker = line.strip()
+    for line in StringIO(text):
+        marker = line.strip(" \t\r\n")
         if marker.startswith(_BEGIN_PREFIX):
             inside = True
             continue
@@ -93,8 +94,8 @@ def read_block(text: str) -> tuple[bool, list[str]]:
     present = False
     inside = False
     hosts: list[str] = []
-    for line in text.splitlines():
-        marker = line.strip()
+    for line in StringIO(text):
+        marker = line.strip(" \t\r\n")
         if marker.startswith(_BEGIN_PREFIX):
             present = inside = True
             continue
@@ -105,13 +106,15 @@ def read_block(text: str) -> tuple[bool, list[str]]:
             fields = line.split()
             if len(fields) >= 2 and fields[1] not in hosts:
                 hosts.append(fields[1])
+    if inside:
+        raise HostsError("managed block has no end marker; fix the file by hand")
     return present, hosts
 
 
 def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResult:
     """Make the file's managed block match `hosts`; never write when equal."""
     path = Path(path)
-    if isinstance(hosts, str):
+    if isinstance(hosts, (str, bytes)):
         raise HostsError("hosts must be a sequence of hostnames, not a string")
     if not path.is_absolute():
         raise HostsError(f"hosts path must be absolute: {path}")
@@ -119,7 +122,10 @@ def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResul
         raise HostsError(f"refusing to replace a symlink: {path}")
     if not path.exists():
         raise HostsError(f"hosts file does not exist: {path}")
-    info = path.stat()
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise HostsError(f"cannot stat {path}: {exc}") from exc
     if not stat.S_ISREG(info.st_mode):
         raise HostsError(f"not a regular file: {path}")
 
@@ -237,7 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     elif locked:
         line = f"locked: no change ({result.host_count} hosts) in {result.path}"
     elif result.changed:
-        line = f"open: block removed from {result.path}"
+        verb = "would be removed" if args.dry_run else "removed"
+        line = f"open: block {verb} from {result.path}"
     else:
         line = f"open: no block to remove in {result.path}"
     print(line)

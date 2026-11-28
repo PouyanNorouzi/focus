@@ -6,6 +6,7 @@ apps go away; when it ends, they come back.
 
 The full design is in [`docs/design.md`](docs/design.md). The rules and
 milestones are in [`AGENTS.md`](AGENTS.md).
+The [build plan](docs/build-plan.md) tracks implementation and the next review.
 
 ## Status
 

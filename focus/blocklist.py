@@ -101,6 +101,11 @@ _LOCAL_NAMES = frozenset(
     }
 )
 
+# AGENTS.md: NYT games are handled by LeechBlock, because blocking the news
+# to reach the games is worse. The writer enforces it too: this code will run
+# as root, and a bad list must not be able to block the news.
+_NEVER_BLOCK = ("nytimes.com",)
+
 # Characters that would make the line mean something else (or nothing).
 _BAD_CHARS = frozenset(" \t\r\n#/*?:")
 
@@ -114,19 +119,28 @@ def validate_hosts(hosts: Iterable[str]) -> list[str]:
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in hosts:
+        if not isinstance(raw, str):
+            raise BlocklistError(f"unusable hostname in blocklist: {raw!r}")
         host = raw.strip().casefold()
-        if not host or any(char in _BAD_CHARS for char in host):
-            raise BlocklistError(f"unusable hostname in blocklist: {raw!r}")
-        if "." not in host:
-            raise BlocklistError(f"unusable hostname in blocklist: {raw!r}")
+        # isprintable() covers every control character, lone surrogate and
+        # non-ASCII whitespace; isspace() covers the printable space.
+        if not host or any(
+            char.isspace() or not char.isprintable() or char in _BAD_CHARS
+            for char in host
+        ):
+            raise BlocklistError(f"unusable hostname in blocklist: {host!r}")
+        if host.endswith(".") or "." not in host:
+            raise BlocklistError(f"unusable hostname in blocklist: {host!r}")
+        if any(host == name or host.endswith("." + name) for name in _NEVER_BLOCK):
+            raise BlocklistError(f"refusing to block {host!r}: never block nytimes.com")
         try:
             ipaddress.ip_address(host)
         except ValueError:
             pass
         else:
-            raise BlocklistError(f"unusable hostname in blocklist: {raw!r}")
+            raise BlocklistError(f"unusable hostname in blocklist: {host!r}")
         if host in _LOCAL_NAMES:
-            raise BlocklistError(f"unusable hostname in blocklist: {raw!r}")
+            raise BlocklistError(f"unusable hostname in blocklist: {host!r}")
         if host not in seen:
             seen.add(host)
             cleaned.append(host)

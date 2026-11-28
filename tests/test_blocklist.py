@@ -97,3 +97,40 @@ def test_validate_lowercases_and_dedupes():
 def test_validate_rejects_unusable_entries(bad):
     with pytest.raises(BlocklistError):
         validate_hosts([bad])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "a.com\x0bnytimes.com",
+        "a.com\x0cnytimes.com",
+        "a.com\x1cnytimes.com",
+        "a.com\u2028nytimes.com",
+        "a.com\xa0b.com",
+        "a.com\x00b.com",
+        "a.com\udcff",
+        "a.com.",
+        "localhost.",
+    ],
+)
+def test_validate_rejects_every_whitespace_control_and_trailing_dot(bad):
+    with pytest.raises(BlocklistError):
+        validate_hosts([bad])
+
+
+@pytest.mark.parametrize("bad", ["nytimes.com", "www.nytimes.com", "games.nytimes.com"])
+def test_validate_never_blocks_nytimes(bad):
+    with pytest.raises(BlocklistError, match="nytimes"):
+        validate_hosts([bad])
+
+
+@pytest.mark.parametrize("bad", [123, None, b"a.com", ["a.com"]])
+def test_validate_rejects_non_strings(bad):
+    with pytest.raises(BlocklistError):
+        validate_hosts([bad])
+
+
+def test_validate_error_names_the_normalized_host():
+    with pytest.raises(BlocklistError) as info:
+        validate_hosts(["Bad Host.com"])
+    assert "bad host.com" in str(info.value)
