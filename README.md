@@ -10,9 +10,9 @@ The [build plan](docs/build-plan.md) tracks implementation and the next review.
 
 ## Status
 
-Milestones 1–3 cover the calendar parser, the temporary-file hosts writer,
-and a standalone Steam and Lutris watcher. Milestone 4 adds a TOML loader.
-The current CLI runs the calendar parser.
+Milestone 5 integrates the calendar, TOML configuration, hosts writer, and
+Steam and Lutris watcher in `focusd`. The CLI talks to the daemon over a local
+Unix socket. The daemon and its privilege drop are ready for milestone review.
 
 ## Setup
 
@@ -23,17 +23,53 @@ python3 -m venv .venv
 
 ## Run
 
+Use an unprivileged account for development. Create a private temporary
+directory and copy the example config and a hosts file into it.
+
 ```bash
-export FOCUS_CALENDAR_URL='https://calendar.google.com/calendar/ical/.../basic.ics'
-.venv/bin/python -m focus
+focus_tmp=$(mktemp -d)
+mkdir -m 700 "$focus_tmp/run" "$focus_tmp/state"
+cp focus/config.example.toml "$focus_tmp/config.toml"
+chmod 600 "$focus_tmp/config.toml"
+cp /etc/hosts "$focus_tmp/hosts"
+```
+
+In the copy of the config, set `[hosts].path` to the absolute path printed by
+`printf '%s\n' "$focus_tmp/hosts"` and set `[calendar].url` to the main
+calendar's private iCal link. For a development run without a live calendar,
+use the synthetic URL `https://127.0.0.1:1/calendar.ics`.
+
+```bash
+.venv/bin/focusd --development --config "$focus_tmp/config.toml" \
+  --runtime-dir "$focus_tmp/run" --state-dir "$focus_tmp/state" &
+focusd_pid=$!
+
+# Run these after focusd creates "$focus_tmp/run/focus.sock".
+.venv/bin/focus --socket "$focus_tmp/run/focus.sock" status
+.venv/bin/focus --socket "$focus_tmp/run/focus.sock" on 15
+.venv/bin/focus --socket "$focus_tmp/run/focus.sock" override youtube
+
+kill -TERM "$focusd_pid"
+wait "$focusd_pid"
+```
+
+The development daemon reconciles only the configured temporary hosts file.
+It does run the Steam and Lutris watcher on the current account while locked.
+The automated tests use synthetic process data. A bare `focus on` locks for
+60 minutes. A YouTube override takes a typed reason, takes effect after the
+configured wait, and expires by the end of its original block. Accepted
+reasons are kept in `overrides.log` in the private state directory.
+
+For the standalone calendar diagnostic, source a gitignored environment file
+that sets `FOCUS_CALENDAR_URL`, or export the variable outside shell history.
+
+```bash
+.venv/bin/python -m focus.calendar_check
 # locked until 2026-11-25 18:48 (Project)
 ```
 
-Prefer the environment variable over `--url` so the private link does not show
-up in `ps`. Exporting it still lands in your shell history, so source a
-gitignored env file (or prefix the command with a space) if that matters. The
-cache defaults to `~/.cache/focus/calendar.ics`; override it with
-`FOCUS_CACHE`.
+The diagnostic cache defaults to `~/.cache/focus/calendar.ics`. Set
+`FOCUS_CACHE` to use a different path.
 
 Use the **main** calendar's private iCal URL, not a combined feed, so the Work
 calendar stays out. Never commit the URL or the cache.
@@ -50,23 +86,25 @@ calendar stays out. Never commit the URL or the cache.
 
 Copy [the example](focus/config.example.toml) to a local `config.toml` and
 run `chmod 600 config.toml`, then enter the private iCal URL for the main
-calendar under `[calendar]`. Keep the file out of Git. The other calendar settings, the hosts path, the
-category lists, and the YouTube wait and duration are optional. Time settings
-are in seconds.
+calendar under `[calendar]`. Keep the file out of Git. The other calendar
+settings, the hosts path, the category lists, and the YouTube wait and
+duration are optional. Time settings are in seconds.
 
 A category specified in the file replaces its default list. Each hostname
 belongs to one category. The `youtube` category accepts the reviewed
 hostnames in the example. The other categories stay blocked during a YouTube
 override.
 
-For development, set `[hosts].path` to an absolute path to a temporary copy
-and load the file with `load_config(Path("config.toml"), development=True)`
-from `focus.config`. The loader reads settings only. The development
-commands above still use their existing flags and environment variables.
+Production will use a private root-owned `/etc/focus/config.toml`, a socket
+at `/run/focus/focus.sock`, and private state under `/var/lib/focus`.
+Set `[apps].desktop_user` to the non-root desktop account in production.
+The watcher uses `/usr/bin/setpriv` from util-linux to clear inherited
+capabilities and prevent gaining privileges.
 
-The future service will read `/etc/focus/config.toml`. Install will place it
-in a root-owned directory with the file owned by root and mode `0600`.
-Review `focus/config.py` before it runs as root.
+Review `focus/daemon.py`, `focus/app_worker.py`, `focus/ipc.py`,
+`focus/config.py`, and `focus/hosts.py` before running the daemon as root.
+Systemd installation and verification against the real hosts file are
+milestone 7 work.
 
 ## Hosts block (milestone 2)
 
@@ -108,7 +146,7 @@ then.
 
 ## App watcher (milestone 3)
 
-`focus/processes.py` provides an `AppWatcher` for the future daemon. The
+`focus/processes.py` provides the daemon's `AppWatcher`. The
 watcher must run as the configured non-root desktop user with no extra
 capabilities. During locked sweeps it finds Steam, Lutris, the Lutris game
 wrapper, and their descendants under that account. It reads metadata and

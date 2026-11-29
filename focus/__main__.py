@@ -1,73 +1,71 @@
-"""Command line entry point: print the current focus state."""
-
-from __future__ import annotations
+"""Talk to the running focus daemon."""
 
 import argparse
-import os
-from datetime import UTC, datetime, timedelta
+import sys
+from datetime import datetime
 from pathlib import Path
 
-from .calendar import State, evaluate, parse_events
-from .fetch import fetch_calendar
-
-DEFAULT_CACHE = Path.home() / ".cache" / "focus" / "calendar.ics"
-
-# How far ahead to expand recurring events when looking for the next lock.
-_LOOKAHEAD_DAYS = 400
+from .calendar import State
+from .calendar_check import describe_state
+from .ipc import DEFAULT_SOCKET, request
 
 
-def describe_state(state: State) -> str:
-    """Human-readable one-liner: "locked until ..." or "open until ..."."""
-    label = "locked" if state.locked else "open"
-    if state.until is not None:
-        local = state.until.astimezone()
-        label += f" until {local.strftime('%Y-%m-%d %H:%M')}"
-    if state.title:
-        label += f" ({state.title})"
-    return label
+def _local_time(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="focus", description="Print the current focus state."
-    )
-    parser.add_argument(
-        "--url",
-        default=os.environ.get("FOCUS_CALENDAR_URL"),
-        help="iCal URL (default: $FOCUS_CALENDAR_URL; prefer the env var "
-        "so the private link does not appear in `ps`)",
-    )
-    cache_env = os.environ.get("FOCUS_CACHE")
-    parser.add_argument(
-        "--cache",
-        type=Path,
-        default=Path(cache_env) if cache_env else DEFAULT_CACHE,
-        help="cache file path (default: ~/.cache/focus/calendar.ics)",
-    )
+def _format_status(reply: dict) -> str:
+    until = datetime.fromisoformat(reply["until"]) if reply["until"] else None
+    line = describe_state(State(reply["locked"], reply["title"], until))
+    if reply["calendar"] == "cached":
+        line += " (cached calendar)"
+    elif reply["calendar"] == "unavailable":
+        line += " (no calendar data)"
+    if reply["youtube_open"]:
+        line += f" | YouTube open until {_local_time(reply['youtube_until'])}"
+    elif reply["youtube_starts"]:
+        if "hosts" in reply["errors"]:
+            line += " | YouTube override awaiting hosts reconciliation"
+        else:
+            line += f" | YouTube opens at {_local_time(reply['youtube_starts'])}"
+    if reply["errors"]:
+        line += " | enforcement degraded: " + ", ".join(reply["errors"])
+    return line
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="focus", description=__doc__)
+    parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="show the current lock and override times")
+    on = commands.add_parser("on", help="start or extend a manual lock")
+    on.add_argument("minutes", nargs="?", type=int, help="lock duration (default: 60)")
+    override = commands.add_parser("override", help="request a YouTube override")
+    override.add_argument("category", choices=("youtube",))
     args = parser.parse_args(argv)
 
-    if not args.url:
-        parser.error("no calendar URL: pass --url or set FOCUS_CALENDAR_URL")
+    payload = {"command": args.command}
+    if args.command == "on" and args.minutes is not None:
+        if args.minutes <= 0:
+            parser.error("minutes must be a positive whole number")
+        payload["minutes"] = args.minutes
+    if args.command == "override":
+        try:
+            reason = input("Reason (no secrets): ")
+        except (EOFError, KeyboardInterrupt):
+            print("focus: a reason is required", file=sys.stderr)
+            return 1
+        payload.update(category=args.category, reason=reason)
 
-    result = fetch_calendar(args.url, cache_path=args.cache)
-    if result is None:
-        print("open (no calendar data)")
-        return 0
-
-    now = datetime.now(UTC)
     try:
-        events = parse_events(
-            result.text, now - timedelta(days=1), now + timedelta(days=_LOOKAHEAD_DAYS)
-        )
-    except Exception:  # noqa: BLE001 - a bad feed must fail open, never crash
-        # A malformed feed must never crash the caller; stay open instead.
-        print("open (no calendar data)")
-        return 0
-
-    line = describe_state(evaluate(events, now=now))
-    if result.from_cache:
-        line += " (cached)"
-    print(line)
+        reply = request(args.socket, payload)
+        if not reply["ok"]:
+            print(f"focus: {reply['error']}", file=sys.stderr)
+            return 1
+        print(_format_status(reply))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        print("focus: could not get a valid response from focusd", file=sys.stderr)
+        return 1
     return 0
 
 

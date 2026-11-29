@@ -8,6 +8,10 @@ poll_interval_seconds = 60
 # For development, use the absolute path to a temporary hosts file.
 path = "/etc/hosts"
 
+[apps]
+# Set this to the non-root desktop account in production.
+# desktop_user = "your-username"
+
 [override.youtube]
 wait_seconds = 300
 duration_seconds = 1800

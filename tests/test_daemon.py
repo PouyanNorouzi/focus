@@ -1,0 +1,436 @@
+import asyncio
+import json
+import os
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from focus import calendar_feed, daemon, fetch
+from focus.__main__ import main as cli_main
+from focus.config import ConfigError, load_config
+from focus.hosts import apply, read_block
+from focus.ipc import request
+
+ORIGINAL = "127.0.0.1 localhost\n"
+CALENDAR_START = datetime(2026, 11, 28, 18, tzinfo=UTC)
+
+
+def calendar(start):
+    stamp = start.strftime("%Y%m%dT%H%M%SZ")
+    return "\r\n".join(
+        [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "BEGIN:VEVENT",
+            "UID:recurring-project@example.invalid",
+            f"DTSTART:{stamp}",
+            "DURATION:PT2M",
+            "SUMMARY:Project",
+            "RRULE:FREQ=DAILY;COUNT=2",
+            "END:VEVENT",
+            "END:VCALENDAR",
+            "",
+        ]
+    )
+
+
+@pytest.fixture
+def paths(tmp_path):
+    runtime = tmp_path / "run"
+    state = tmp_path / "state"
+    runtime.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    hosts = tmp_path / "hosts"
+    hosts.write_text(ORIGINAL)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[calendar]\nurl = "https://example.invalid/feed.ics"\n'
+        f'[hosts]\npath = "{hosts}"\n'
+        "[override.youtube]\nwait_seconds = 1\nduration_seconds = 1\n"
+    )
+    return runtime, state, hosts, config
+
+
+class FixtureWorker:
+    def __init__(self):
+        self.sweeps = 0
+        self.closed = False
+
+    async def sweep(self):
+        self.sweeps += 1
+        if self.sweeps == 1:
+            raise OSError("worker busy")
+
+    async def close(self):
+        self.closed = True
+
+
+async def eventually(predicate):
+    async with asyncio.timeout(4):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
+    runtime, state, hosts, config_path = paths
+    config = replace(
+        load_config(config_path, development=True), poll_interval_seconds=1
+    )
+    seen = asyncio.Event()
+    unblock = asyncio.Event()
+    worker = FixtureWorker()
+    clock = [CALENDAR_START + timedelta(days=1, seconds=-3)]
+
+    async def slow_fetch(*_):
+        seen.set()
+        await unblock.wait()
+
+    cache = state / "calendar.ics"
+    cache.write_text(calendar(CALENDAR_START))
+    monkeypatch.setattr(daemon, "refresh_calendar", slow_fetch)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            config,
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            worker,
+            now=lambda: clock[0],
+        )
+        stop = asyncio.Event()
+        path = runtime / "focus.sock"
+        task = asyncio.create_task(service.run(stop))
+
+        async def send(payload):
+            return await asyncio.to_thread(request, path, payload)
+
+        try:
+            await eventually(seen.is_set)
+            reply = await send({"command": "status"})
+            assert reply["ok"] and not reply["locked"]
+            assert reply["calendar"] == "cached"
+            assert reply["until"] == "2026-11-29T18:00:00+00:00"
+
+            clock[0] += timedelta(seconds=3)
+            await eventually(lambda: "youtube.com" in hosts.read_text())
+            await eventually(lambda: worker.sweeps >= 1)
+            assert (await send({"command": "status"}))["errors"] == ["apps"]
+            await eventually(lambda: worker.sweeps >= 2)
+            assert (await send({"command": "status"}))["errors"] == []
+
+            sent = {"command": "override", "category": "youtube", "reason": "Tutorial"}
+            assert (await send(sent))["ok"]
+            assert not (await send(sent))["ok"]
+
+            clock[0] += timedelta(seconds=1)
+            await eventually(lambda: "youtube.com" not in hosts.read_text())
+            assert "twitch.tv" in hosts.read_text()
+
+            clock[0] += timedelta(seconds=1)
+            await eventually(lambda: "youtube.com" in hosts.read_text())
+            assert "twitch.tv" in hosts.read_text()
+            assert not (await send({"command": "off"}))["ok"]
+            assert not (await send({"command": "on", "minutes": True}))["ok"]
+            assert not (await send({"command": "override", "category": "twitch"}))["ok"]
+            assert not (await send({**sent, "reason": " "}))["ok"]
+            assert not (await send({**sent, "reason": config.calendar_url}))["ok"]
+            assert not (
+                await send({**sent, "reason": "https://example.invalid/a.ics"})
+            )["ok"]
+
+            exit_code = await asyncio.to_thread(
+                cli_main, ["--socket", str(path), "status"]
+            )
+            assert exit_code == 0
+            assert "locked" in capsys.readouterr().out
+
+            unblock.set()
+            clock[0] += timedelta(minutes=2)
+            await eventually(lambda: hosts.read_text() == ORIGINAL)
+        finally:
+            unblock.set()
+            stop.set()
+            await task
+
+    asyncio.run(run())
+    assert worker.closed
+    assert not (runtime / "focus.sock").exists()
+    log = state / "overrides.log"
+    entry = json.loads(log.read_text())
+    assert entry["reason"] == "Tutorial"
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_service_rejects_other_peer_uid_and_oversize_request(paths):
+    runtime, state, _, config_path = paths
+    config = load_config(config_path, development=True)
+
+    async def run(uid, send):
+        service = daemon.FocusDaemon(
+            config, runtime, state, uid, os.getgid(), FixtureWorker()
+        )
+        stop = asyncio.Event()
+        path = runtime / "focus.sock"
+        task = asyncio.create_task(service.run(stop))
+        try:
+            await eventually(path.exists)
+            assert not (await asyncio.to_thread(send, path))["ok"]
+        finally:
+            stop.set()
+            await task
+
+    def oversized(path):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(3)
+            client.connect(str(path))
+            client.sendall(b" " * 5000 + b"\n")
+            return json.loads(client.makefile("rb").readline())
+
+    asyncio.run(run(os.getuid(), oversized))
+    asyncio.run(run(os.getuid() + 1, lambda path: request(path, {"command": "status"})))
+
+
+def test_idle_connections_are_bounded_without_delaying_hosts(paths, monkeypatch):
+    runtime, state, hosts, config_path = paths
+    path = runtime / "focus.sock"
+    (state / "calendar.ics").write_text(calendar(CALENDAR_START))
+    clock = [CALENDAR_START - timedelta(seconds=10)]
+    monkeypatch.setattr(daemon, "MAX_CLIENTS", 2)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+            now=lambda: clock[0],
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(service.run(stop))
+        writers = []
+        try:
+            await eventually(path.exists)
+            for _ in range(2):
+                _, writer = await asyncio.open_unix_connection(path)
+                writers.append(writer)
+            await eventually(lambda: len(service.clients) == 2)
+            reader, writer = await asyncio.open_unix_connection(path)
+            writers.append(writer)
+            assert await asyncio.wait_for(reader.read(1), timeout=0.5) == b""
+            clock[0] = CALENDAR_START
+            await eventually(lambda: "twitch.tv" in hosts.read_text())
+        finally:
+            for writer in writers:
+                writer.close()
+            stop.set()
+            await task
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="development mode requires a non-root user"
+)
+def test_crash_restart_removes_stale_block_and_socket(paths):
+    runtime, state, hosts, config_path = paths
+    path = runtime / "focus.sock"
+    # Replace network and process sweeps so this only exercises the temp runtime.
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import sys; from focus import daemon; "
+            "from unittest.mock import AsyncMock; "
+            "daemon.refresh_calendar = AsyncMock(return_value=None); "
+            "daemon.AppWorker.sweep = AsyncMock(); "
+            "sys.exit(daemon.main(sys.argv[1:]))"
+        ),
+        "--development",
+        "--config",
+        str(config_path),
+        "--runtime-dir",
+        str(runtime),
+        "--state-dir",
+        str(state),
+    ]
+
+    def wait_ready(child):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            assert child.poll() is None
+            try:
+                reply = request(path, {"command": "status"})
+            except OSError:
+                time.sleep(0.02)
+            else:
+                if reply["ok"]:
+                    return reply
+        pytest.fail("daemon never opened its socket")
+
+    with subprocess.Popen(command) as first:
+        try:
+            assert not wait_ready(first)["locked"]
+            result = request(path, {"command": "on"})
+            assert result["ok"] and result["locked"]
+            assert read_block(hosts.read_text())[0]
+            duplicate = subprocess.run(
+                command, capture_output=True, text=True, timeout=5, check=False
+            )
+            assert duplicate.returncode == 1
+            assert "already owns" in duplicate.stderr
+            assert read_block(hosts.read_text())[0]
+        finally:
+            first.kill()
+            first.wait(timeout=5)
+
+    assert path.exists()
+    assert read_block(hosts.read_text())[0]
+    with subprocess.Popen(command) as second:
+        try:
+            reply = wait_ready(second)
+            assert not reply["locked"] and reply["calendar"] == "unavailable"
+            assert hosts.read_text() == ORIGINAL
+        finally:
+            second.terminate()
+            assert second.wait(timeout=5) == 0
+
+    assert not path.exists()
+    assert hosts.read_text() == ORIGINAL
+
+
+def test_failed_recurrence_expansion_preserves_last_good_cache(paths, monkeypatch):
+    _, state, _, _ = paths
+    cache = state / "calendar.ics"
+    good = calendar(CALENDAR_START)
+    cache.write_text(good)
+    candidate = good.replace("SUMMARY:Project", "SUMMARY:Project candidate")
+    monkeypatch.setattr(fetch, "_download", lambda _: candidate)
+    valid = calendar_feed.parse_events
+
+    def parse(text, *args):
+        if text != good:
+            raise ValueError("invalid recurrence")
+        return valid(text, *args)
+
+    monkeypatch.setattr(calendar_feed, "parse_events", parse)
+    assert (
+        calendar_feed._fetch_snapshot("https://example.invalid", CALENDAR_START) is None
+    )
+    assert cache.read_bytes() == good.encode()
+
+
+def test_refresh_times_out_reaps_child_and_accepts_next_snapshot(tmp_path, monkeypatch):
+    feed = tmp_path / "calendar.ics"
+    feed.write_text(calendar(CALENDAR_START))
+    spawn = asyncio.create_subprocess_exec
+    children = []
+
+    async def first_stalls(*args, **kwargs):
+        if not children:
+            args = (sys.executable, "-c", "import time; time.sleep(60)")
+        child = await spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", first_stalls)
+
+    async def run():
+        monkeypatch.setattr(calendar_feed, "REFRESH_TIMEOUT", 0.1)
+        assert (
+            await calendar_feed.refresh_calendar(feed.as_uri(), CALENDAR_START) is None
+        )
+        assert children[0].returncode == -signal.SIGKILL
+
+        monkeypatch.setattr(calendar_feed, "REFRESH_TIMEOUT", 5)
+        snapshot = await calendar_feed.refresh_calendar(feed.as_uri(), CALENDAR_START)
+        assert snapshot is not None
+        _, events = snapshot
+        assert [event.start for event in events] == [
+            CALENDAR_START,
+            CALENDAR_START + timedelta(days=1),
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad_mode", [stat.S_IFDIR | 0o777, stat.S_IFLNK | 0o755])
+def test_production_rejects_unsafe_ancestors(monkeypatch, bad_mode):
+    path = Path("/protected/subdir")
+    monkeypatch.setattr(
+        Path,
+        "lstat",
+        lambda p: SimpleNamespace(
+            st_uid=os.geteuid(),
+            st_mode=bad_mode if p == path.parent else stat.S_IFDIR | 0o700,
+        ),
+    )
+    with pytest.raises(ConfigError, match="unsafe service directory"):
+        daemon._directory(path, private=True, production=True)
+
+
+def test_development_refuses_hosts_path_resolving_to_system_file(paths):
+    runtime, state, hosts, config_path = paths
+    hosts.unlink()
+    hosts.symlink_to("/etc/hosts")
+    assert (
+        daemon.main(
+            [
+                "--development",
+                "--config",
+                str(config_path),
+                "--runtime-dir",
+                str(runtime),
+                "--state-dir",
+                str(state),
+            ]
+        )
+        == 1
+    )
+
+
+def test_startup_reapplies_valid_cached_lock(paths, monkeypatch):
+    runtime, state, hosts, config_path = paths
+    apply(hosts, ["stale.example"])
+    (state / "calendar.ics").write_text(calendar(CALENDAR_START))
+
+    async def failed_fetch(*_):
+        return None
+
+    monkeypatch.setattr(daemon, "refresh_calendar", failed_fetch)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+            now=lambda: CALENDAR_START,
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(service.run(stop))
+        try:
+            await eventually((runtime / "focus.sock").exists)
+            file = hosts.read_text()
+            assert "twitch.tv" in file
+            assert "stale.example" not in file
+        finally:
+            stop.set()
+            await task
+
+    asyncio.run(run())
+    assert hosts.read_text() == ORIGINAL

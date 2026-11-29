@@ -23,6 +23,7 @@ class Event:
     start: datetime
     end: datetime
     summary: str
+    uid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,8 +101,11 @@ def parse_events(
         end = _as_datetime(component.get("DTEND"), tz)
         if start is None or end is None or end <= start:
             continue
+        uid = component.get("UID")
         events.append(
-            Event(start=start, end=end, summary=str(component.get("SUMMARY", "")))
+            Event(
+                start, end, str(component.get("SUMMARY", "")), str(uid) if uid else None
+            )
         )
 
     events.sort(key=lambda e: (e.start, e.end))

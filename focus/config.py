@@ -36,6 +36,7 @@ class Config:
     categories: Mapping[str, tuple[str, ...]]
     youtube_wait_seconds: int
     youtube_duration_seconds: int
+    desktop_user: str | None = None
 
 
 def _read_config(path: Path, development: bool) -> dict:
@@ -111,6 +112,19 @@ def _hosts_path(value: object) -> Path:
     return Path(value)
 
 
+def _desktop_user(apps: dict) -> str | None:
+    if "desktop_user" not in apps:
+        return None
+    user = apps["desktop_user"]
+    if (
+        not isinstance(user, str)
+        or not user
+        or any(not char.isprintable() or char.isspace() or char == ":" for char in user)
+    ):
+        raise ConfigError("apps.desktop_user must be a local account name")
+    return user
+
+
 def _categories(table: dict) -> Mapping[str, tuple[str, ...]]:
     _check_keys(table, "categories", BLOCKED_HOSTS)
     categories = {}
@@ -140,7 +154,9 @@ def load_config(
     if development and path == DEFAULT_CONFIG_PATH:
         raise ConfigError("development mode requires a separate configuration path")
     data = _read_config(path, development)
-    _check_keys(data, "configuration", ("calendar", "hosts", "categories", "override"))
+    _check_keys(
+        data, "configuration", ("calendar", "hosts", "categories", "override", "apps")
+    )
 
     calendar = _table(data, "calendar", "calendar")
     _check_keys(calendar, "calendar", ("url", "lock_keywords", "poll_interval_seconds"))
@@ -150,6 +166,8 @@ def load_config(
     _check_keys(override, "override", (OVERRIDABLE_CATEGORY,))
     youtube = _table(override, OVERRIDABLE_CATEGORY, "override.youtube")
     _check_keys(youtube, "override.youtube", ("wait_seconds", "duration_seconds"))
+    apps = _table(data, "apps", "apps")
+    _check_keys(apps, "apps", ("desktop_user",))
 
     return Config(
         calendar_url=_calendar_url(calendar.get("url")),
@@ -167,4 +185,5 @@ def load_config(
         youtube_duration_seconds=_seconds(
             youtube, "duration_seconds", "override.youtube", 1800
         ),
+        desktop_user=_desktop_user(apps),
     )

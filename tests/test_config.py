@@ -112,6 +112,12 @@ def test_example_loads_after_url_is_set(config_path):
     assert config.youtube_duration_seconds == 1800
 
 
+def test_config_accepts_desktop_account(config_path):
+    config_path.write_text(CALENDAR + '[apps]\ndesktop_user = "desktop"\n')
+    config = load_config(config_path, development=True)
+    assert config.desktop_user == "desktop"
+
+
 def test_config_drives_calendar_and_temporary_hosts(config_path, tmp_path):
     hosts_path = tmp_path / "hosts"
     original = "127.0.0.1 localhost\n"

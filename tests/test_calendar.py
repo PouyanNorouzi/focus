@@ -4,8 +4,8 @@ import http.client
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from focus.__main__ import describe_state, main
 from focus.calendar import DEFAULT_LOCK_KEYWORDS, Event, State, evaluate, parse_events
+from focus.calendar_check import describe_state, main
 from focus.fetch import fetch_calendar
 
 

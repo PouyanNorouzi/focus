@@ -43,7 +43,7 @@ def _download(url: str) -> str | None:
         return None
 
 
-def _read_cache(cache_path: Path | None) -> str | None:
+def read_cache(cache_path: Path | None) -> str | None:
     if cache_path is None:
         return None
     try:
@@ -53,7 +53,7 @@ def _read_cache(cache_path: Path | None) -> str | None:
     return text.lstrip("\ufeff") if _is_calendar(text) else None
 
 
-def _write_cache(cache_path: Path | None, text: str) -> None:
+def write_cache(cache_path: Path | None, text: str) -> None:
     """Atomically replace the cache; a write failure never breaks live state."""
     if cache_path is None:
         return
@@ -74,20 +74,27 @@ def _write_cache(cache_path: Path | None, text: str) -> None:
                 pass
 
 
+def download_calendar(url: str) -> str | None:
+    """Download and validate the iCal envelope without touching the cache."""
+    text = _download(url)
+    if text is None:
+        return None
+    text = text.lstrip("\ufeff")
+    return text if _is_calendar(text) else None
+
+
 def fetch_calendar(url: str, cache_path: Path | None = None) -> FetchResult | None:
     """Download a calendar; fall back to a validated cached copy on failure.
 
     Returns None when neither the network nor a cached copy is usable, which
     callers interpret as "stay open".
     """
-    text = _download(url)
+    text = download_calendar(url)
     if text is not None:
-        text = text.lstrip("\ufeff")
-    if text is not None and _is_calendar(text):
-        _write_cache(cache_path, text)
+        write_cache(cache_path, text)
         return FetchResult(text=text, from_cache=False)
 
-    cached = _read_cache(cache_path)
+    cached = read_cache(cache_path)
     if cached is not None:
         return FetchResult(text=cached, from_cache=True)
     return None

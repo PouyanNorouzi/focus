@@ -6,8 +6,9 @@ the [design](design.md) for project requirements.
 
 ## Current handoff
 
-Calendar parsing, the temporary-file hosts writer, and the Steam and Lutris
-process watcher are implemented. The TOML loader is at the milestone 4 review.
+Calendar parsing, the temporary-file hosts writer, the Steam and Lutris
+process watcher, and TOML configuration are integrated in `focusd`.
+The daemon and CLI are at the milestone 5 review.
 The [detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
 records the original implementation steps.
 
@@ -65,17 +66,19 @@ records the original implementation steps.
 
 ## 5. Daemon and CLI
 
-- [ ] Integrate the existing calendar fetch and evaluation, hosts writer, and
+- [x] Integrate the existing calendar fetch and evaluation, hosts writer, and
   process watcher. Poll the feed about once per minute, reconcile hosts on
   startup and shutdown, and enforce the current state across transitions.
   Check the watcher worker's file descriptor budget under a busy desktop session.
-- [ ] Expose a local Unix socket for `status`, `override youtube`, and
+- [x] Expose a local Unix socket for `status`, `override youtube`, and
   `on [minutes]`. Implement human-readable status and timed manual locks.
   Calendar locks take precedence over any shorter manual lock. The manual
-  lock also allows the YouTube exemption and expires on its timer.
-- [ ] Implement the reason log, pending wait, and YouTube-only exemption.
-  Reapply YouTube blocking when the exemption expires during a lock.
-- [ ] Test request validation, overlap of manual and calendar locks, pending
+  lock defaults to 60 minutes, also allows the YouTube exemption, and expires
+  on its timer.
+- [x] Implement the reason log, pending wait, and YouTube-only exemption.
+  Reapply YouTube blocking at expiry or at the original block's end, whichever
+  comes first, including when an overlapping lock continues.
+- [x] Test request validation, overlap of manual and calendar locks, pending
   and active overrides, expiry near the end of a lock, and hosts reconciliation
   through the CLI and daemon with a temporary hosts file.
 
