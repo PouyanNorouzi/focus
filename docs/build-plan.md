@@ -7,8 +7,8 @@ the [design](design.md) for project requirements.
 ## Current handoff
 
 Calendar parsing, the temporary-file hosts writer, and the Steam and Lutris
-process watcher are implemented. The watcher is at the milestone 3 review. The
-[detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
+process watcher are implemented. The TOML loader is at the milestone 4 review.
+The [detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
 records the original implementation steps.
 
 ## Decisions carried into this plan
@@ -56,12 +56,12 @@ records the original implementation steps.
 
 ## 4. TOML configuration
 
-- [ ] Add a loader and example TOML for the calendar feed, title keywords,
+- [x] Add a loader and example TOML for the calendar feed, title keywords,
   category lists, poll interval, and YouTube wait and duration. Validate category
   and hostname constraints at load time.
-- [ ] Support a temporary hosts path for development. Specify root-owned
+- [x] Support a temporary hosts path for development. Specify root-owned
   production configuration and use placeholders for the private calendar URL.
-- [ ] Test defaults, malformed values, and temporary-path configuration.
+- [x] Test defaults, malformed values, and temporary-path configuration.
 
 ## 5. Daemon and CLI
 

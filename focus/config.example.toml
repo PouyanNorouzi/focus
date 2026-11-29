@@ -1,0 +1,94 @@
+# Copy to config.toml and enter the private iCal URL for the main calendar.
+[calendar]
+url = ""
+lock_keywords = ["job search", "french", "project", "workout"]
+poll_interval_seconds = 60
+
+[hosts]
+# For development, use the absolute path to a temporary hosts file.
+path = "/etc/hosts"
+
+[override.youtube]
+wait_seconds = 300
+duration_seconds = 1800
+
+# Hosts files require each hostname to be listed explicitly.
+[categories]
+youtube = [
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+    "youtu.be",
+    "www.youtu.be",
+    "youtube.googleapis.com",
+    "youtubei.googleapis.com",
+    "ytimg.com",
+    "www.ytimg.com",
+    "i.ytimg.com",
+    "s.ytimg.com",
+    "yt3.ggpht.com",
+    "yt4.ggpht.com",
+    "googlevideo.com",
+    "redirector.googlevideo.com",
+]
+twitch = [
+    "twitch.tv",
+    "www.twitch.tv",
+    "m.twitch.tv",
+    "player.twitch.tv",
+    "clips.twitch.tv",
+    "dashboard.twitch.tv",
+    "assets.twitch.tv",
+    "static.twitchcdn.net",
+    "ttvnw.net",
+    "jtvnw.net",
+]
+netflix = [
+    "netflix.com",
+    "www.netflix.com",
+    "nflxvideo.net",
+    "nflximg.net",
+    "nflxext.com",
+    "nflxso.net",
+]
+uflix = [
+    "uflix.cc",
+    "www.uflix.cc",
+]
+games = [
+    "squaredle.app",
+    "www.squaredle.app",
+    "worldle.teuteuf.fr",
+    "globle-game.com",
+    "www.globle-game.com",
+]
+social = [
+    "x.com",
+    "www.x.com",
+    "twitter.com",
+    "www.twitter.com",
+    "mobile.twitter.com",
+    "instagram.com",
+    "www.instagram.com",
+    "facebook.com",
+    "www.facebook.com",
+    "m.facebook.com",
+    "reddit.com",
+    "www.reddit.com",
+    "old.reddit.com",
+    "tiktok.com",
+    "www.tiktok.com",
+    "threads.net",
+    "www.threads.net",
+    "bsky.app",
+    "www.bsky.app",
+    "snapchat.com",
+    "www.snapchat.com",
+    "pinterest.com",
+    "www.pinterest.com",
+    "tumblr.com",
+    "www.tumblr.com",
+]

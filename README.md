@@ -11,8 +11,8 @@ The [build plan](docs/build-plan.md) tracks implementation and the next review.
 ## Status
 
 Milestones 1–3 cover the calendar parser, the temporary-file hosts writer,
-and a standalone Steam and Lutris watcher. The current CLI runs the calendar
-parser.
+and a standalone Steam and Lutris watcher. Milestone 4 adds a TOML loader.
+The current CLI runs the calendar parser.
 
 ## Setup
 
@@ -46,6 +46,28 @@ calendar stays out. Never commit the URL or the cache.
 .venv/bin/ruff format --check focus tests
 ```
 
+## TOML configuration (milestone 4)
+
+Copy [the example](focus/config.example.toml) to a local `config.toml` and
+run `chmod 600 config.toml`, then enter the private iCal URL for the main
+calendar under `[calendar]`. Keep the file out of Git. The other calendar settings, the hosts path, the
+category lists, and the YouTube wait and duration are optional. Time settings
+are in seconds.
+
+A category specified in the file replaces its default list. Each hostname
+belongs to one category. The `youtube` category accepts the reviewed
+hostnames in the example. The other categories stay blocked during a YouTube
+override.
+
+For development, set `[hosts].path` to an absolute path to a temporary copy
+and load the file with `load_config(Path("config.toml"), development=True)`
+from `focus.config`. The loader reads settings only. The development
+commands above still use their existing flags and environment variables.
+
+The future service will read `/etc/focus/config.toml`. Install will place it
+in a root-owned directory with the file owned by root and mode `0600`.
+Review `focus/config.py` before it runs as root.
+
 ## Hosts block (milestone 2)
 
 `focusd` owns one block of lines in a hosts file, between two markers:
@@ -64,7 +86,7 @@ calendar stays out. Never commit the URL or the cache.
   no trailing newline gains one when the block is added, and keeps it).
 - Each host gets a `0.0.0.0` line and a `::1` line, so IPv6 cannot slip past.
   Hosts files have no wildcards, so every variant is listed by hand in
-  `focus/blocklist.py`.
+  `focus/config.example.toml`.
 - `youtube` is the only category an override may drop.
 - A missing, symlinked or non-regular hosts file is refused, never created.
   A managed block with no end marker is refused too, rather than guessing

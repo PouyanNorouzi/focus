@@ -24,6 +24,9 @@ focus = "focus.__main__:main"
 [tool.setuptools.packages.find]
 include = ["focus*"]
 
+[tool.setuptools.package-data]
+focus = ["config.example.toml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

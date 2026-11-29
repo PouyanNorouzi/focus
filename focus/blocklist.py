@@ -1,92 +1,22 @@
 """The hosts we block, by category, and how to select them for a state.
 
-The data lives here until the config milestone moves it into the root-owned
-TOML file. Every variant is listed by hand because hosts files have no
+The default lists come from the packaged TOML example. Every variant is
+listed by hand because hosts files have no
 wildcards. `youtube` is the only category an override may drop.
 """
 
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Iterable
+import tomllib
+from collections.abc import Iterable, Mapping, Sequence
+from importlib.resources import files
 
-BLOCKED_HOSTS: dict[str, tuple[str, ...]] = {
-    "youtube": (
-        "youtube.com",
-        "www.youtube.com",
-        "m.youtube.com",
-        "music.youtube.com",
-        "youtube-nocookie.com",
-        "www.youtube-nocookie.com",
-        "youtu.be",
-        "www.youtu.be",
-        "youtube.googleapis.com",
-        "youtubei.googleapis.com",
-        "ytimg.com",
-        "www.ytimg.com",
-        "i.ytimg.com",
-        "s.ytimg.com",
-        "yt3.ggpht.com",
-        "yt4.ggpht.com",
-        "googlevideo.com",
-        "redirector.googlevideo.com",
-    ),
-    "twitch": (
-        "twitch.tv",
-        "www.twitch.tv",
-        "m.twitch.tv",
-        "player.twitch.tv",
-        "clips.twitch.tv",
-        "dashboard.twitch.tv",
-        "assets.twitch.tv",
-        "static.twitchcdn.net",
-        "ttvnw.net",
-        "jtvnw.net",
-    ),
-    "netflix": (
-        "netflix.com",
-        "www.netflix.com",
-        "nflxvideo.net",
-        "nflximg.net",
-        "nflxext.com",
-        "nflxso.net",
-    ),
-    "uflix": ("uflix.cc", "www.uflix.cc"),
-    "games": (
-        "squaredle.app",
-        "www.squaredle.app",
-        "worldle.teuteuf.fr",
-        "globle-game.com",
-        "www.globle-game.com",
-    ),
-    "social": (
-        "x.com",
-        "www.x.com",
-        "twitter.com",
-        "www.twitter.com",
-        "mobile.twitter.com",
-        "instagram.com",
-        "www.instagram.com",
-        "facebook.com",
-        "www.facebook.com",
-        "m.facebook.com",
-        "reddit.com",
-        "www.reddit.com",
-        "old.reddit.com",
-        "tiktok.com",
-        "www.tiktok.com",
-        "threads.net",
-        "www.threads.net",
-        "bsky.app",
-        "www.bsky.app",
-        "snapchat.com",
-        "www.snapchat.com",
-        "pinterest.com",
-        "www.pinterest.com",
-        "tumblr.com",
-        "www.tumblr.com",
-    ),
-}
+with files(__package__).joinpath("config.example.toml").open("rb") as example:
+    BLOCKED_HOSTS = {
+        category: tuple(hosts)
+        for category, hosts in tomllib.load(example)["categories"].items()
+    }
 
 OVERRIDABLE_CATEGORY = "youtube"
 
@@ -147,12 +77,18 @@ def validate_hosts(hosts: Iterable[str]) -> list[str]:
     return cleaned
 
 
-def hosts_for(locked: bool, youtube_open: bool = False) -> list[str]:
+def hosts_for(
+    locked: bool,
+    youtube_open: bool = False,
+    *,
+    categories: Mapping[str, Sequence[str]] | None = None,
+) -> list[str]:
     """The hostnames to block right now, in category then list order."""
     if not locked:
         return []
     hosts: list[str] = []
-    for category, entries in BLOCKED_HOSTS.items():
+    blocklist = BLOCKED_HOSTS if categories is None else categories
+    for category, entries in blocklist.items():
         if youtube_open and category == OVERRIDABLE_CATEGORY:
             continue
         hosts.extend(entries)
