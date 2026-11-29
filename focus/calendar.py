@@ -86,11 +86,13 @@ def parse_events(
     window_start: datetime,
     window_end: datetime,
     tz: tzinfo | None = None,
+    *,
+    strict: bool = False,
 ) -> list[Event]:
     """Parse iCal text and expand recurrences into concrete events in a window."""
     calendar = icalendar.Calendar.from_ical(ical_text.lstrip("\ufeff"))
     tz = _calendar_tz(calendar, tz)
-    query = recurring_ical_events.of(calendar, skip_bad_series=True)
+    query = recurring_ical_events.of(calendar, skip_bad_series=not strict)
 
     events: list[Event] = []
     for component in query.between(window_start, window_end):

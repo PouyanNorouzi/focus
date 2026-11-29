@@ -107,6 +107,7 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             os.getgid(),
             worker,
             now=lambda: clock[0],
+            elapsed=lambda: (clock[0] - CALENDAR_START).total_seconds(),
         )
         stop = asyncio.Event()
         path = runtime / "focus.sock"
@@ -316,16 +317,8 @@ def test_failed_recurrence_expansion_preserves_last_good_cache(paths, monkeypatc
     cache = state / "calendar.ics"
     good = calendar(CALENDAR_START)
     cache.write_text(good)
-    candidate = good.replace("SUMMARY:Project", "SUMMARY:Project candidate")
+    candidate = good.replace("FREQ=DAILY", "FREQ=INVALID")
     monkeypatch.setattr(fetch, "_download", lambda _: candidate)
-    valid = calendar_feed.parse_events
-
-    def parse(text, *args):
-        if text != good:
-            raise ValueError("invalid recurrence")
-        return valid(text, *args)
-
-    monkeypatch.setattr(calendar_feed, "parse_events", parse)
     assert (
         calendar_feed._fetch_snapshot("https://example.invalid", CALENDAR_START) is None
     )
@@ -434,3 +427,80 @@ def test_startup_reapplies_valid_cached_lock(paths, monkeypatch):
 
     asyncio.run(run())
     assert hosts.read_text() == ORIGINAL
+
+
+def test_cached_calendar_timeout_reaps_child(tmp_path, monkeypatch):
+    spawn = asyncio.create_subprocess_exec
+    children = []
+
+    async def stalled(*_, **kwargs):
+        child = await spawn(
+            sys.executable, "-c", "import time; time.sleep(60)", **kwargs
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", stalled)
+    monkeypatch.setattr(calendar_feed, "CACHE_TIMEOUT", 0.1, raising=False)
+    assert (
+        asyncio.run(
+            calendar_feed.load_cached_calendar(
+                tmp_path / "calendar.ics", CALENDAR_START
+            )
+        )
+        is None
+    )
+    assert children[0].returncode == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("uid, mode", [(1000, 0o644), (0, 0o664), (0, 0o646)])
+def test_production_hosts_requires_trusted_file(monkeypatch, uid, mode):
+    calls = []
+    path = Path("/etc/hosts")
+    monkeypatch.setattr(daemon, "_directory", lambda parent, **_: calls.append(parent))
+    monkeypatch.setattr(
+        Path,
+        "lstat",
+        lambda _: SimpleNamespace(st_uid=uid, st_mode=stat.S_IFREG | mode),
+    )
+    with pytest.raises(ConfigError, match="root-owned"):
+        daemon._production_hosts(path)
+    assert calls == [path.parent]
+
+
+def test_stop_cancels_startup_cache_and_reconciles_hosts(paths, monkeypatch):
+    runtime, state, hosts, config_path = paths
+    apply(hosts, ["stale.example"])
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def stalled(*_):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(daemon, "load_cached_calendar", stalled, raising=False)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(service.run(stop))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=3)
+        assert cancelled.is_set()
+
+    asyncio.run(run())
+    assert hosts.read_text() == ORIGINAL
+    assert not (runtime / "focus.sock").exists()

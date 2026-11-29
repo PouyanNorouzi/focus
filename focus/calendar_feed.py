@@ -5,16 +5,20 @@ import json
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from . import fetch
 from .calendar import Event, parse_events
 
 REFRESH_TIMEOUT = 30
+CACHE_TIMEOUT = 5
 
 
 def expand(text: str, now: datetime) -> list[Event] | None:
     try:
-        events = parse_events(text, now - timedelta(days=1), now + timedelta(days=400))
+        events = parse_events(
+            text, now - timedelta(days=1), now + timedelta(days=400), strict=True
+        )
         return [
             replace(
                 event, start=event.start.astimezone(UTC), end=event.end.astimezone(UTC)
@@ -25,15 +29,15 @@ def expand(text: str, now: datetime) -> list[Event] | None:
         return None
 
 
-def _fetch_snapshot(url: str, now: datetime) -> dict | None:
-    text = fetch.download_calendar(url)
+def _fetch_snapshot(source: str, now: datetime, *, cached: bool = False) -> dict | None:
+    text = fetch.read_cache(Path(source)) if cached else fetch.download_calendar(source)
     if text is None:
         return None
     events = expand(text, now)
     if events is None:
         return None
     return {
-        "text": text,
+        "text": None if cached else text,
         "events": [
             [event.start.isoformat(), event.end.isoformat(), event.summary, event.uid]
             for event in events
@@ -41,7 +45,9 @@ def _fetch_snapshot(url: str, now: datetime) -> dict | None:
     }
 
 
-async def refresh_calendar(url: str, now: datetime) -> tuple[str, list[Event]] | None:
+async def _read_snapshot(
+    source: str, now: datetime, *, cached: bool, timeout: float
+) -> tuple[str | None, list[Event]] | None:
     try:
         child = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -55,10 +61,10 @@ async def refresh_calendar(url: str, now: datetime) -> tuple[str, list[Event]] |
     except OSError:
         return None
     try:
-        async with asyncio.timeout(REFRESH_TIMEOUT):
+        async with asyncio.timeout(timeout):
             # The private feed URL travels over stdin and never appears in argv.
             output, _ = await child.communicate(
-                json.dumps([url, now.isoformat()]).encode()
+                json.dumps([source, now.isoformat(), cached]).encode()
             )
         if child.returncode:
             return None
@@ -83,6 +89,20 @@ async def refresh_calendar(url: str, now: datetime) -> tuple[str, list[Event]] |
             await child.communicate()
 
 
+async def refresh_calendar(url: str, now: datetime) -> tuple[str, list[Event]] | None:
+    snapshot = await _read_snapshot(url, now, cached=False, timeout=REFRESH_TIMEOUT)
+    if snapshot is not None and snapshot[0] is not None:
+        return snapshot
+
+
+async def load_cached_calendar(path: Path, now: datetime) -> list[Event] | None:
+    snapshot = await _read_snapshot(str(path), now, cached=True, timeout=CACHE_TIMEOUT)
+    return snapshot[1] if snapshot is not None else None
+
+
 if __name__ == "__main__":
-    url, timestamp = json.load(sys.stdin)
-    json.dump(_fetch_snapshot(url, datetime.fromisoformat(timestamp)), sys.stdout)
+    source, timestamp, cached = json.load(sys.stdin)
+    json.dump(
+        _fetch_snapshot(source, datetime.fromisoformat(timestamp), cached=cached),
+        sys.stdout,
+    )

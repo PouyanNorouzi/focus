@@ -10,6 +10,7 @@ import re
 import signal
 import stat
 import sys
+import time
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import fetch, ipc
 from .app_worker import AppWorker
 from .blocklist import hosts_for
-from .calendar_feed import expand, refresh_calendar
+from .calendar_feed import load_cached_calendar, refresh_calendar
 from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
 from .hosts import HostsError, apply
 from .policy import FocusPolicy, RequestError
@@ -63,6 +64,7 @@ class FocusDaemon:
         watcher: AppWorker,
         *,
         now=lambda: datetime.now(UTC),
+        elapsed=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
     ):
         self.config = config
         self.socket = runtime / SOCKET_NAME
@@ -72,6 +74,7 @@ class FocusDaemon:
         self.gid = gid
         self.watcher = watcher
         self.now = now
+        self.elapsed = elapsed
         self.policy = FocusPolicy(
             config.lock_keywords,
             wait=config.youtube_wait_seconds,
@@ -91,8 +94,13 @@ class FocusDaemon:
             self.errors.add(component)
             print(f"focusd: {component} enforcement failed", file=sys.stderr)
 
-    def _reconcile_hosts(self, now: datetime, *, force: bool = False) -> None:
-        desired = (self.policy.status(now).locked, self.policy.youtube_open(now))
+    def _reconcile_hosts(
+        self, now: datetime, elapsed: float, *, force: bool = False
+    ) -> None:
+        desired = (
+            self.policy.status(now).locked,
+            self.policy.youtube_open(now, elapsed),
+        )
         clock = asyncio.get_running_loop().time()
         if (
             not force
@@ -137,7 +145,7 @@ class FocusDaemon:
         if not isinstance(payload, dict):
             raise RequestError("request must be a JSON object")
         command = payload.get("command")
-        now = self.now()
+        now, elapsed = self.now(), self.elapsed()
         if command == "status" and payload.keys() == {"command"}:
             pass
         elif command == "on" and payload.keys() <= {"command", "minutes"}:
@@ -162,7 +170,10 @@ class FocusDaemon:
                 raise RequestError("enter a short, single-line reason without secrets")
             try:
                 self.policy.request_override(
-                    reason.strip(), now, lambda text: self._record_reason(text, now)
+                    reason.strip(),
+                    now,
+                    lambda text: self._record_reason(text, now),
+                    elapsed=elapsed,
                 )
             except OSError:
                 raise RequestError("could not record the override reason") from None
@@ -170,9 +181,9 @@ class FocusDaemon:
         else:
             raise RequestError("unsupported command or arguments")
 
-        self._reconcile_hosts(now)
+        self._reconcile_hosts(now, elapsed)
         state = self.policy.status(now)
-        override = self.policy.current_override(now)
+        starts, expires = self.policy.override_window(now, elapsed)
         title = "".join(c for c in (state.title or "") if c.isprintable())[:200]
         return {
             "ok": True,
@@ -180,9 +191,9 @@ class FocusDaemon:
             "title": title or None,
             "until": _iso(state.until),
             "calendar": self.calendar_source,
-            "youtube_starts": _iso(override.start) if override else None,
-            "youtube_until": _iso(override.end) if override else None,
-            "youtube_open": self.policy.youtube_open(now)
+            "youtube_starts": _iso(starts),
+            "youtube_until": _iso(expires),
+            "youtube_open": self.policy.youtube_open(now, elapsed)
             and "hosts" not in self.errors,
             "errors": sorted(self.errors),
         }
@@ -234,7 +245,7 @@ class FocusDaemon:
         try:
             while not stop.is_set():
                 self.wake.clear()
-                now = self.now()
+                now, elapsed = self.now(), self.elapsed()
                 clock = loop.time()
                 if refresh is not None and refresh.done():
                     snapshot = refresh.result()
@@ -252,7 +263,7 @@ class FocusDaemon:
                     refresh.add_done_callback(lambda _: self.wake.set())
                     poll = int(clock) + interval
 
-                self._reconcile_hosts(now)
+                self._reconcile_hosts(now, elapsed)
                 locked = self.policy.status(now)
                 if not locked.locked and sweep is not None:
                     sweep.cancel()
@@ -271,12 +282,11 @@ class FocusDaemon:
 
                 # Recheck wall time at least once a second for clock jumps.
                 delay = 1.0
-                override = self.policy.current_override(now)
-                deadlines = [locked.until]
-                if override:
-                    deadlines.append(
-                        override.start if now < override.start else override.end
-                    )
+                starts, expires = self.policy.override_window(now, elapsed)
+                deadlines = [
+                    locked.until,
+                    starts if starts and starts > now else expires,
+                ]
                 for deadline in deadlines:
                     if deadline is not None:
                         delay = min(delay, max(0, (deadline - now).total_seconds()))
@@ -296,14 +306,26 @@ class FocusDaemon:
                 self.socket.unlink()
 
             server = None
+            stopping = asyncio.create_task(stop.wait())
             try:
-                text = fetch.read_cache(self.cache)
-                if text is not None:
-                    events = await asyncio.to_thread(expand, text, self.now())
+                cache = asyncio.create_task(
+                    load_cached_calendar(self.cache, self.now())
+                )
+                try:
+                    await asyncio.wait(
+                        (cache, stopping), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if stop.is_set():
+                        return
+                    events = cache.result()
                     if events is not None:
                         self.policy.events = events
                         self.calendar_source = "cached"
-                self._reconcile_hosts(self.now(), force=True)
+                finally:
+                    if not cache.done():
+                        cache.cancel()
+                        await asyncio.gather(cache, return_exceptions=True)
+                self._reconcile_hosts(self.now(), self.elapsed(), force=True)
 
                 server = await asyncio.start_unix_server(
                     self._handle,
@@ -318,7 +340,6 @@ class FocusDaemon:
                 await server.start_serving()
 
                 enforce = asyncio.create_task(self._enforce(stop))
-                stopping = asyncio.create_task(stop.wait())
                 try:
                     await asyncio.wait(
                         (enforce, stopping), return_when=asyncio.FIRST_COMPLETED
@@ -327,9 +348,10 @@ class FocusDaemon:
                         enforce.result()
                 finally:
                     enforce.cancel()
-                    stopping.cancel()
-                    await asyncio.gather(enforce, stopping, return_exceptions=True)
+                    await asyncio.gather(enforce, return_exceptions=True)
             finally:
+                stopping.cancel()
+                await asyncio.gather(stopping, return_exceptions=True)
                 if server is not None:
                     server.close()
                 try:
@@ -357,6 +379,15 @@ def _directory(path: Path, *, private: bool, production: bool = False) -> None:
             or info.st_mode & forbidden
         ):
             raise ConfigError("unsafe service directory ownership or permissions")
+
+
+def _production_hosts(path: Path) -> None:
+    _directory(path.parent, private=False, production=True)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ConfigError(
+            "production hosts file must be regular, root-owned, and writable only by root"
+        )
 
 
 def _desktop_identity(config: Config, development: bool) -> tuple[int, int]:
@@ -411,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 raise ConfigError("development requires a temporary hosts file")
         else:
-            _directory(config.hosts_path.parent, private=False, production=True)
+            _production_hosts(config.hosts_path)
         runtime = args.runtime_dir or ipc.DEFAULT_SOCKET.parent
         state = args.state_dir or DEFAULT_STATE_DIR
         _directory(runtime, private=args.development, production=not args.development)

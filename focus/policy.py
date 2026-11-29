@@ -13,8 +13,9 @@ class RequestError(ValueError):
 
 @dataclass(frozen=True)
 class Override:
-    start: datetime
-    end: datetime
+    ready_at: float
+    expires_at: float
+    block_end: datetime
     event: Event | None
 
 
@@ -53,23 +54,45 @@ class FocusPolicy:
             raise RequestError("manual lock duration is too large") from None
         self.manual_until = max(end, self.manual_until or end)
 
-    def current_override(self, now: datetime) -> Override | None:
+    def current_override(self, now: datetime, elapsed: float) -> Override | None:
         override = self.override
         if override is not None and (
-            now >= override.end
-            or (override.event is not None and override.event not in self.events)
+            elapsed >= override.expires_at
+            or now >= override.block_end
+            or (
+                override.event is not None
+                and (now < override.event.start or override.event not in self.events)
+            )
+            or override.ready_at - elapsed >= (override.block_end - now).total_seconds()
         ):
             self.override = None
         return self.override
 
-    def youtube_open(self, now: datetime) -> bool:
-        override = self.current_override(now)
-        return override is not None and override.start <= now
+    def override_window(
+        self, now: datetime, elapsed: float
+    ) -> tuple[datetime | None, datetime | None]:
+        override = self.current_override(now, elapsed)
+        if override is None:
+            return None, None
+        starts = now + timedelta(seconds=max(0, override.ready_at - elapsed))
+        seconds_left = min(
+            override.expires_at - elapsed, (override.block_end - now).total_seconds()
+        )
+        return starts, now + timedelta(seconds=seconds_left)
+
+    def youtube_open(self, now: datetime, elapsed: float) -> bool:
+        override = self.current_override(now, elapsed)
+        return override is not None and override.ready_at <= elapsed
 
     def request_override(
-        self, reason: str, now: datetime, log_reason: Callable[[str], None]
+        self,
+        reason: str,
+        now: datetime,
+        log_reason: Callable[[str], None],
+        *,
+        elapsed: float,
     ) -> None:
-        if self.current_override(now) is not None:
+        if self.current_override(now, elapsed) is not None:
             raise RequestError("a YouTube override is already pending or active")
         source = max(
             (
@@ -84,11 +107,13 @@ class FocusPolicy:
         deadline = source.end if source is not None else self.manual_until
         if deadline is None or deadline <= now:
             raise RequestError("a YouTube override requires an active lock")
-        if self.wait >= (deadline - now).total_seconds():
+        block_remaining = (deadline - now).total_seconds()
+        if self.wait >= block_remaining:
             raise RequestError("the lock ends before the override can open")
-        start = now + timedelta(seconds=self.wait)
-        if self.duration < (deadline - start).total_seconds():
-            deadline = start + timedelta(seconds=self.duration)
-
         log_reason(reason)
-        self.override = Override(start, deadline, source)
+        self.override = Override(
+            elapsed + self.wait,
+            elapsed + min(self.wait + self.duration, block_remaining),
+            deadline,
+            source,
+        )
