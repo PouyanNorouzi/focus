@@ -312,12 +312,23 @@ def test_crash_restart_removes_stale_block_and_socket(paths):
     assert hosts.read_text() == ORIGINAL
 
 
-def test_failed_recurrence_expansion_preserves_last_good_cache(paths, monkeypatch):
+@pytest.mark.parametrize(
+    "original, replacement",
+    [
+        ("FREQ=DAILY", "FREQ=INVALID"),
+        ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:"),
+        ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:FREQ"),
+        ("DURATION:PT2M", "DTEND:20261128T175900Z"),
+    ],
+)
+def test_invalid_calendar_preserves_last_good_cache(
+    paths, monkeypatch, original, replacement
+):
     _, state, _, _ = paths
     cache = state / "calendar.ics"
     good = calendar(CALENDAR_START)
     cache.write_text(good)
-    candidate = good.replace("FREQ=DAILY", "FREQ=INVALID")
+    candidate = good.replace(original, replacement)
     monkeypatch.setattr(fetch, "_download", lambda _: candidate)
     assert (
         calendar_feed._fetch_snapshot("https://example.invalid", CALENDAR_START) is None

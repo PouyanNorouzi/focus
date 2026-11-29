@@ -135,3 +135,13 @@ def test_youtube_still_closes_at_calendar_end_after_forward_jump():
     assert state.youtube_open(at(5), elapsed=300)
     assert not state.youtube_open(at(20), elapsed=301)
     assert state.status(at(20)).locked
+
+
+def test_backward_clock_correction_uses_original_calendar_end():
+    state = policy()
+    state.events = [Event(at(-5), at(10), "Project")]
+    state.request_override("tutorial", NOW, lambda _: None, elapsed=0)
+    assert state.youtube_open(at(5), elapsed=300)
+    assert state.youtube_open(at(5), elapsed=600)
+    assert state.override_window(at(5), 600)[1] == at(10)
+    assert not state.youtube_open(at(10), elapsed=900)

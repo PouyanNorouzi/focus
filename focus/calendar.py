@@ -81,6 +81,25 @@ def _as_datetime(value, tz: tzinfo) -> datetime | None:
     return None
 
 
+def _validate_event_sources(calendar: icalendar.Calendar, tz: tzinfo) -> None:
+    for component in calendar.walk("VEVENT"):
+        rules = component.get("RRULE")
+        if rules is not None and any(
+            not rule.get("FREQ")
+            for rule in (rules if isinstance(rules, list) else [rules])
+        ):
+            raise ValueError("recurrence rule requires a frequency")
+
+        start = _as_datetime(component.get("DTSTART"), tz)
+        end = _as_datetime(component.get("DTEND"), tz)
+        if (
+            start is not None
+            and end is not None
+            and end.astimezone(UTC) < start.astimezone(UTC)
+        ):
+            raise ValueError("event end precedes its start")
+
+
 def parse_events(
     ical_text: str,
     window_start: datetime,
@@ -92,6 +111,9 @@ def parse_events(
     """Parse iCal text and expand recurrences into concrete events in a window."""
     calendar = icalendar.Calendar.from_ical(ical_text.lstrip("\ufeff"))
     tz = _calendar_tz(calendar, tz)
+    if strict:
+        # Expansion can normalize malformed source events into valid-looking ones.
+        _validate_event_sources(calendar, tz)
     query = recurring_ical_events.of(calendar, skip_bad_series=not strict)
 
     events: list[Event] = []

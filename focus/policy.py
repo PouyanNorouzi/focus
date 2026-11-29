@@ -111,9 +111,10 @@ class FocusPolicy:
         if self.wait >= block_remaining:
             raise RequestError("the lock ends before the override can open")
         log_reason(reason)
+        duration = min(self.duration, timedelta.max.days * 86400)
         self.override = Override(
             elapsed + self.wait,
-            elapsed + min(self.wait + self.duration, block_remaining),
+            elapsed + self.wait + duration,
             deadline,
             source,
         )
