@@ -10,10 +10,9 @@ The [build plan](docs/build-plan.md) tracks implementation and the next review.
 
 ## Status
 
-Milestones 1–2: parse the main calendar's private iCal feed and print
-`locked`/`open` and until when, and write/remove the `focusd` block in a hosts
-file. Nothing touches `/etc/hosts`, Steam, Lutris, systemd, or the network
-beyond fetching the feed.
+Milestones 1–3 cover the calendar parser, the temporary-file hosts writer,
+and a standalone Steam and Lutris watcher. The current CLI runs the calendar
+parser.
 
 ## Setup
 
@@ -84,6 +83,20 @@ cp /etc/hosts /tmp/focus-hosts.copy
 
 `focus/hosts.py` will run as root in milestone 7, so read it by hand before
 then.
+
+## App watcher (milestone 3)
+
+`focus/processes.py` provides an `AppWatcher` for the future daemon. The
+watcher must run as the configured non-root desktop user with no extra
+capabilities. During locked sweeps it finds Steam, Lutris, the Lutris game
+wrapper, and their descendants under that account. It reads metadata and
+sends SIGTERM through the same process-bound `/proc` handles, with children
+signaled before their parents.
+
+Keep one watcher across sweeps so it can retry verified games that outlive
+their launcher. Passing an open state or closing the watcher releases its
+retained handles. A game that detached before any sweep can identify its
+launcher or wrapper may escape detection.
 
 ## Locking rules (milestone 1)
 

@@ -6,8 +6,8 @@ the [design](design.md) for project requirements.
 
 ## Current handoff
 
-Calendar parsing and the temporary-file hosts writer are implemented and
-verified. The next milestone is the Steam and Lutris process watcher. The
+Calendar parsing, the temporary-file hosts writer, and the Steam and Lutris
+process watcher are implemented. The watcher is at the milestone 3 review. The
 [detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
 records the original implementation steps.
 
@@ -44,14 +44,15 @@ records the original implementation steps.
 
 ## 3. Steam and Lutris process watcher
 
-- [ ] Read Linux process IDs, parent IDs, and names from `/proc`. Keep process
+- [x] Read Linux process IDs, parent IDs, and names from `/proc`. Keep process
   discovery, target selection, and signal delivery separately testable.
-- [ ] Select Steam, Lutris, and their descendants, including games several
+- [x] Select Steam, Lutris, and their descendants, including games several
   levels deep. Use SIGTERM. Handle processes exiting during a scan and guard
   against sending a signal to a reused PID.
-- [ ] Test launcher and descendant selection, exclusion of unrelated processes,
-  and signal delivery with fixtures and mocks. Review the root-facing signal
-  code before wiring it into the daemon.
+- [x] Test launcher and descendant selection, exclusion of unrelated processes,
+  and signal delivery with fixtures and mocks.
+- [x] Review the signal code and scope app enforcement to the non-root desktop
+  user. Retain verified game identities across locked sweeps.
 
 ## 4. TOML configuration
 
@@ -67,6 +68,7 @@ records the original implementation steps.
 - [ ] Integrate the existing calendar fetch and evaluation, hosts writer, and
   process watcher. Poll the feed about once per minute, reconcile hosts on
   startup and shutdown, and enforce the current state across transitions.
+  Check the watcher worker's file descriptor budget under a busy desktop session.
 - [ ] Expose a local Unix socket for `status`, `override youtube`, and
   `on [minutes]`. Implement human-readable status and timed manual locks.
   Calendar locks take precedence over any shorter manual lock. The manual
