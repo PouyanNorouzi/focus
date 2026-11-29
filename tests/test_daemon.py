@@ -318,6 +318,10 @@ def test_crash_restart_removes_stale_block_and_socket(paths):
         ("FREQ=DAILY", "FREQ=INVALID"),
         ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:"),
         ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:FREQ"),
+        ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:FREQ=DAILY;COUNT"),
+        ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:FREQ=DAILY;\r\n COUNT"),
+        ("RRULE:FREQ=DAILY;COUNT=2", "RRULE:FREQ=DAILY;COUNT=2;COUNT=400"),
+        ("DURATION:PT2M", "DURATION:-PT2M"),
         ("DURATION:PT2M", "DTEND:20261128T175900Z"),
     ],
 )
@@ -334,6 +338,17 @@ def test_invalid_calendar_preserves_last_good_cache(
         calendar_feed._fetch_snapshot("https://example.invalid", CALENDAR_START) is None
     )
     assert cache.read_bytes() == good.encode()
+
+
+def test_folded_recurrence_is_accepted(monkeypatch):
+    text = calendar(CALENDAR_START).replace(";COUNT=2", ";\r\n COUNT=2")
+    monkeypatch.setattr(fetch, "_download", lambda _: text)
+    snapshot = calendar_feed._fetch_snapshot("https://example.invalid", CALENDAR_START)
+    assert snapshot is not None
+    assert [event[0] for event in snapshot["events"]] == [
+        "2026-11-28T18:00:00+00:00",
+        "2026-11-29T18:00:00+00:00",
+    ]
 
 
 def test_refresh_times_out_reaps_child_and_accepts_next_snapshot(tmp_path, monkeypatch):

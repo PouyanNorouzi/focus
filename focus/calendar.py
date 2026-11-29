@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import icalendar
 import recurring_ical_events
+from icalendar.parser import Contentlines
 
 # Title keywords that mean "lock". Matching is case-insensitive substring.
 DEFAULT_LOCK_KEYWORDS = ("job search", "french", "project", "workout")
@@ -81,14 +82,28 @@ def _as_datetime(value, tz: tzinfo) -> datetime | None:
     return None
 
 
+def _validate_recurrence_lines(text: str) -> None:
+    # The property parser can drop incomplete rule parts without reporting an error.
+    for line in Contentlines.from_ical(text):
+        if line.partition(":")[0].partition(";")[0].upper() != "RRULE":
+            continue
+        _, _, rule = line.parts()
+        fields: set[str] = set()
+        for part in rule.split(";"):
+            name, separator, value = part.partition("=")
+            name = name.upper()
+            if not separator or not name or not value or "=" in value or name in fields:
+                raise ValueError("invalid recurrence rule part")
+            fields.add(name)
+        if "FREQ" not in fields:
+            raise ValueError("recurrence rule requires a frequency")
+
+
 def _validate_event_sources(calendar: icalendar.Calendar, tz: tzinfo) -> None:
     for component in calendar.walk("VEVENT"):
-        rules = component.get("RRULE")
-        if rules is not None and any(
-            not rule.get("FREQ")
-            for rule in (rules if isinstance(rules, list) else [rules])
-        ):
-            raise ValueError("recurrence rule requires a frequency")
+        duration = getattr(component.get("DURATION"), "dt", None)
+        if isinstance(duration, timedelta) and duration < timedelta(0):
+            raise ValueError("event duration is negative")
 
         start = _as_datetime(component.get("DTSTART"), tz)
         end = _as_datetime(component.get("DTEND"), tz)
@@ -109,7 +124,10 @@ def parse_events(
     strict: bool = False,
 ) -> list[Event]:
     """Parse iCal text and expand recurrences into concrete events in a window."""
-    calendar = icalendar.Calendar.from_ical(ical_text.lstrip("\ufeff"))
+    text = ical_text.lstrip("\ufeff")
+    if strict:
+        _validate_recurrence_lines(text)
+    calendar = icalendar.Calendar.from_ical(text)
     tz = _calendar_tz(calendar, tz)
     if strict:
         # Expansion can normalize malformed source events into valid-looking ones.
