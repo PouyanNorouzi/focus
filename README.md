@@ -10,9 +10,8 @@ The [build plan](docs/build-plan.md) tracks implementation and the next review.
 
 ## Status
 
-Milestone 5 integrates the calendar, TOML configuration, hosts writer, and
-Steam and Lutris watcher in `focusd`. The CLI talks to the daemon over a local
-Unix socket. The daemon and its privilege drop are ready for milestone review.
+Milestone 6 adds Waybar status via `focus status --json`. The module displays
+the current lock, its next transition, and any active YouTube exemption.
 
 ## Setup
 
@@ -59,6 +58,22 @@ The automated tests use synthetic process data. A bare `focus on` locks for
 60 minutes. A YouTube override takes a typed reason, takes effect after the
 configured wait, and expires by the end of its original block. Accepted
 reasons are kept in `overrides.log` in the private state directory.
+
+## Waybar
+
+Copy the `custom/focus` definition from [the Waybar example](waybar/focus.json)
+into your Waybar config. Add `"custom/focus"` before `"clock"` in
+`modules-right`. The module polls every 15 seconds and exposes the
+`locked`, `open`, and `unavailable` CSS classes on `#custom-focus`.
+
+For a development daemon, set the module's `exec` to an absolute CLI path
+and pass the temporary socket before the `status` subcommand:
+
+```text
+/absolute/path/to/focus/.venv/bin/focus --socket /absolute/path/to/run/focus.sock status --json
+```
+
+## Calendar diagnostic
 
 For the standalone calendar diagnostic, source a gitignored environment file
 that sets `FOCUS_CALENDAR_URL`, or export the variable outside shell history.

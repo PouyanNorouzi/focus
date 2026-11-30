@@ -155,6 +155,18 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             )
             assert exit_code == 0
             assert "locked" in capsys.readouterr().out
+            exit_code = await asyncio.to_thread(
+                cli_main, ["--socket", str(path), "status", "--json"]
+            )
+            assert exit_code == 0
+            output = capsys.readouterr()
+            status = json.loads(output.out)
+            assert status.keys() == {"text", "class", "tooltip"}
+            assert status["class"] == "locked"
+            assert status["text"].startswith("🔒 Project until ")
+            assert "YouTube open" not in status["text"]
+            assert "cached calendar" in status["tooltip"]
+            assert not output.err
 
             unblock.set()
             clock[0] += timedelta(minutes=2)

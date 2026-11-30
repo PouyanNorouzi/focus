@@ -1,6 +1,7 @@
 """Talk to the running focus daemon."""
 
 import argparse
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,12 @@ from pathlib import Path
 from .calendar import State
 from .calendar_check import describe_state
 from .ipc import DEFAULT_SOCKET, request
+
+WAYBAR_UNAVAILABLE = {
+    "text": "Focus unavailable",
+    "class": "unavailable",
+    "tooltip": "Could not get status from focusd",
+}
 
 
 def _local_time(value: str) -> str:
@@ -33,11 +40,60 @@ def _format_status(reply: dict) -> str:
     return line
 
 
+def _format_waybar(reply: dict) -> dict[str, str]:
+    locked, title = reply["locked"], reply["title"]
+    youtube_open, errors = reply["youtube_open"], reply["errors"]
+    if (
+        type(locked) is not bool
+        or type(youtube_open) is not bool
+        or (youtube_open and not locked)
+        or (title is not None and not isinstance(title, str))
+        or reply["calendar"] not in ("live", "cached", "unavailable")
+        or not isinstance(errors, list)
+        or not all(isinstance(error, str) for error in errors)
+    ):
+        raise ValueError("invalid status fields")
+
+    today = datetime.now().date()
+    times = {}
+    for key in ("until", "youtube_starts", "youtube_until"):
+        value = reply[key]
+        if value is not None:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is None:
+                raise ValueError("status time must include a UTC offset")
+            local = stamp.astimezone()
+            times[key] = local.strftime(
+                "%H:%M" if local.date() == today else "%Y-%m-%d %H:%M"
+            )
+
+    if locked:
+        text = f"🔒 {title or 'Locked'}"
+        if "until" in times:
+            text += f" until {times['until']}"
+    else:
+        text = f"🔓 {title or 'Open'}"
+        if "until" in times:
+            text += f", locks {times['until']}"
+    if youtube_open:
+        text += f" (YouTube open until {times['youtube_until']})"
+    if errors:
+        text += " · degraded"
+    return {
+        "text": text,
+        "class": "locked" if locked else "open",
+        "tooltip": _format_status(reply),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="focus", description=__doc__)
     parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", help="show the current lock and override times")
+    status = commands.add_parser(
+        "status", help="show the current lock and override times"
+    )
+    status.add_argument("--json", action="store_true", help="show Waybar JSON")
     on = commands.add_parser("on", help="start or extend a manual lock")
     on.add_argument("minutes", nargs="?", type=int, help="lock duration (default: 60)")
     override = commands.add_parser("override", help="request a YouTube override")
@@ -45,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     payload = {"command": args.command}
+    waybar_json = args.command == "status" and args.json
     if args.command == "on" and args.minutes is not None:
         if args.minutes <= 0:
             parser.error("minutes must be a positive whole number")
@@ -60,10 +117,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         reply = request(args.socket, payload)
         if not reply["ok"]:
+            if waybar_json:
+                raise ValueError("status request rejected")
             print(f"focus: {reply['error']}", file=sys.stderr)
             return 1
-        print(_format_status(reply))
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        print(
+            json.dumps(_format_waybar(reply)) if waybar_json else _format_status(reply)
+        )
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        if waybar_json:
+            print(json.dumps(WAYBAR_UNAVAILABLE))
+            return 0
         print("focus: could not get a valid response from focusd", file=sys.stderr)
         return 1
     return 0

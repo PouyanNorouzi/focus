@@ -1,0 +1,10 @@
+{
+  "custom/focus": {
+    "exec": "focus status --json",
+    "return-type": "json",
+    "interval": 15,
+    "format": "{text}",
+    "tooltip": true,
+    "escape": true
+  }
+}

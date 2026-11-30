@@ -8,7 +8,7 @@ the [design](design.md) for project requirements.
 
 Calendar parsing, the temporary-file hosts writer, the Steam and Lutris
 process watcher, and TOML configuration are integrated in `focusd`.
-The daemon and CLI are at the milestone 5 review.
+The CLI and custom Waybar module are at the milestone 6 review.
 The [detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
 records the original implementation steps.
 
@@ -84,9 +84,9 @@ records the original implementation steps.
 
 ## 6. Waybar status
 
-- [ ] Add `focus status --json` with Waybar text, locked or open class, and a
+- [x] Add `focus status --json` with Waybar text, locked or open class, and a
   tooltip. Include transition and YouTube exemption times where applicable.
-- [ ] Add the Waybar custom module and test the JSON shape and visible states.
+- [x] Add the Waybar custom module and test the JSON shape and visible states.
 
 ## 7. Root-owned installation
 
