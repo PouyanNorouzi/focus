@@ -15,12 +15,12 @@ from .fetch import write_cache
 DEFAULT_CACHE = Path.home() / ".cache" / "focus" / "calendar.ics"
 
 
-def describe_state(state: State) -> str:
+def describe_state(state: State, *, time_format: str = "%Y-%m-%d %H:%M") -> str:
     """Human-readable one-liner: "locked until ..." or "open until ..."."""
     label = "locked" if state.locked else "open"
     if state.until is not None:
         local = state.until.astimezone()
-        label += f" until {local.strftime('%Y-%m-%d %H:%M')}"
+        label += f" until {local.strftime(time_format)}"
     if state.title:
         label += f" ({state.title})"
     return label

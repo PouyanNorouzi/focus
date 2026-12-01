@@ -17,24 +17,30 @@ WAYBAR_UNAVAILABLE = {
 }
 
 
-def _local_time(value: str) -> str:
-    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+def _local_time(value: str, time_format: str) -> str:
+    return datetime.fromisoformat(value).astimezone().strftime(time_format)
 
 
-def _format_status(reply: dict) -> str:
+def _format_status(reply: dict, *, twelve_hour: bool = False) -> str:
+    state_format = "%Y-%m-%d %-I:%M %p" if twelve_hour else "%Y-%m-%d %H:%M"
+    override_format = "%Y-%m-%d %-I:%M:%S %p" if twelve_hour else "%Y-%m-%d %H:%M:%S"
     until = datetime.fromisoformat(reply["until"]) if reply["until"] else None
-    line = describe_state(State(reply["locked"], reply["title"], until))
+    line = describe_state(
+        State(reply["locked"], reply["title"], until), time_format=state_format
+    )
     if reply["calendar"] == "cached":
         line += " (cached calendar)"
     elif reply["calendar"] == "unavailable":
         line += " (no calendar data)"
     if reply["youtube_open"]:
-        line += f" | YouTube open until {_local_time(reply['youtube_until'])}"
+        youtube_until = _local_time(reply["youtube_until"], override_format)
+        line += f" | YouTube open until {youtube_until}"
     elif reply["youtube_starts"]:
         if "hosts" in reply["errors"]:
             line += " | YouTube override awaiting hosts reconciliation"
         else:
-            line += f" | YouTube opens at {_local_time(reply['youtube_starts'])}"
+            youtube_starts = _local_time(reply["youtube_starts"], override_format)
+            line += f" | YouTube opens at {youtube_starts}"
     if reply["errors"]:
         line += " | enforcement degraded: " + ", ".join(reply["errors"])
     return line
@@ -64,7 +70,7 @@ def _format_waybar(reply: dict) -> dict[str, str]:
                 raise ValueError("status time must include a UTC offset")
             local = stamp.astimezone()
             times[key] = local.strftime(
-                "%H:%M" if local.date() == today else "%Y-%m-%d %H:%M"
+                "%-I:%M %p" if local.date() == today else "%Y-%m-%d %-I:%M %p"
             )
 
     if locked:
@@ -82,7 +88,7 @@ def _format_waybar(reply: dict) -> dict[str, str]:
     return {
         "text": text,
         "class": "locked" if locked else "open",
-        "tooltip": _format_status(reply),
+        "tooltip": _format_status(reply, twelve_hour=True),
     }
 
 

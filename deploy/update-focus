@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname -- "$0")/.."
+
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+
+/usr/bin/python -I -m pip --isolated wheel \
+    --no-index --no-deps --no-build-isolation --wheel-dir "$stage" .
+
+sudo /opt/focus/venv/bin/python -I -m pip --isolated install \
+    --no-index --no-deps --force-reinstall "$stage"/focus-*.whl

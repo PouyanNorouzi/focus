@@ -41,15 +41,15 @@ def status_reply(monkeypatch):
     [
         (
             {},
-            "🔒 Project <notes> & café until 17:30",
+            "🔒 Project <notes> & café until 5:30 PM",
             "locked",
-            "Project <notes> & café",
+            "locked until 2026-11-29 5:30 PM (Project <notes> & café)",
         ),
         (
             {"locked": False, "title": "Flex", "until": "2026-11-30T08:15:00+00:00"},
-            "🔓 Flex, locks 2026-11-30 00:15",
+            "🔓 Flex, locks 2026-11-30 12:15 AM",
             "open",
-            "open until 2026-11-30 00:15 (Flex)",
+            "open until 2026-11-30 12:15 AM (Flex)",
         ),
         (
             {"locked": False, "title": None, "until": None, "calendar": "unavailable"},
@@ -59,9 +59,9 @@ def status_reply(monkeypatch):
         ),
         (
             {"title": None, "youtube_starts": "2026-11-29T16:05:00-08:00"},
-            "🔒 Locked until 17:30",
+            "🔒 Locked until 5:30 PM",
             "locked",
-            "YouTube opens at 2026-11-29 16:05:00",
+            "YouTube opens at 2026-11-29 4:05:00 PM",
         ),
         (
             {
@@ -69,9 +69,9 @@ def status_reply(monkeypatch):
                 "youtube_open": True,
                 "youtube_until": "2026-11-29T16:50:00-08:00",
             },
-            "🔒 Project until 17:30 (YouTube open until 16:50)",
+            "🔒 Project until 5:30 PM (YouTube open until 4:50 PM)",
             "locked",
-            "YouTube open until 2026-11-29 16:50:00",
+            "YouTube open until 2026-11-29 4:50:00 PM",
         ),
         (
             {
@@ -80,7 +80,7 @@ def status_reply(monkeypatch):
                 "calendar": "cached",
                 "youtube_starts": "2026-11-29T16:00:00-08:00",
             },
-            "🔒 Project until 17:30 · degraded",
+            "🔒 Project until 5:30 PM · degraded",
             "locked",
             (
                 "(cached calendar) | YouTube override awaiting hosts reconciliation"
