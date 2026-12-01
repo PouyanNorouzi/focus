@@ -12,6 +12,7 @@ from pathlib import Path
 import icalendar
 
 _DEFAULT_TIMEOUT = 15
+MAX_CALENDAR_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,9 @@ def _is_calendar(text: str) -> bool:
 def _download(url: str) -> str | None:
     try:
         with urllib.request.urlopen(url, timeout=_DEFAULT_TIMEOUT) as response:
-            return response.read().decode("utf-8")
+            data = response.read(MAX_CALENDAR_BYTES + 1)
+            if len(data) <= MAX_CALENDAR_BYTES:
+                return data.decode("utf-8")
     except (OSError, ValueError, http.client.HTTPException):
         return None
 
@@ -47,7 +50,11 @@ def read_cache(cache_path: Path | None) -> str | None:
     if cache_path is None:
         return None
     try:
-        text = cache_path.read_text(encoding="utf-8")
+        with cache_path.open("rb") as handle:
+            data = handle.read(MAX_CALENDAR_BYTES + 1)
+        if len(data) > MAX_CALENDAR_BYTES:
+            return None
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     return text.lstrip("\ufeff") if _is_calendar(text) else None

@@ -223,7 +223,11 @@ def test_per_target_signal_error_allows_sweep_to_continue(
             raise error
 
     monkeypatch.setattr(processes.signal, "pidfd_send_signal", send)
-    assert watcher.enforce(True) == [10]
+    if error is PermissionError:
+        with pytest.raises(PermissionError, match="selected"):
+            watcher.enforce(True)
+    else:
+        assert watcher.enforce(True) == [10]
     assert attempted == [11, 10]
 
 

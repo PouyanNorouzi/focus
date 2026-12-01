@@ -1,0 +1,8 @@
+#!/usr/bin/python -IS
+import sys
+
+sys.path.insert(0, "/opt/focus/recovery.whl")
+
+from focus.recovery import main
+
+raise SystemExit(main())

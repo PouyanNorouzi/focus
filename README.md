@@ -10,8 +10,9 @@ The [build plan](docs/build-plan.md) tracks implementation and the next review.
 
 ## Status
 
-Milestone 6 adds Waybar status via `focus status --json`. The module displays
-the current lock, its next transition, and any active YouTube exemption.
+Milestone 7 adds a root-owned systemd installation for Arch. The deployed
+service has been used with the private calendar, the real hosts file, and
+Waybar. Startup after reboot is still pending verification.
 
 ## Setup
 
@@ -110,7 +111,7 @@ belongs to one category. The `youtube` category accepts the reviewed
 hostnames in the example. The other categories stay blocked during a YouTube
 override.
 
-Production will use a private root-owned `/etc/focus/config.toml`, a socket
+Production uses a private root-owned `/etc/focus/config.toml`, a socket
 at `/run/focus/focus.sock`, and private state under `/var/lib/focus`.
 Set `[apps].desktop_user` to the non-root desktop account in production.
 The watcher uses `/usr/bin/setpriv` from util-linux to clear inherited
@@ -118,8 +119,8 @@ capabilities and prevent gaining privileges.
 
 Review `focus/daemon.py`, `focus/app_worker.py`, `focus/ipc.py`,
 `focus/config.py`, and `focus/hosts.py` before running the daemon as root.
-Systemd installation and verification against the real hosts file are
-milestone 7 work.
+See the [Arch installation runbook](docs/install.md) for staged testing,
+systemd installation, and rollback.
 
 ## Hosts block (milestone 2)
 
@@ -141,12 +142,14 @@ milestone 7 work.
   Hosts files have no wildcards, so every variant is listed by hand in
   `focus/config.example.toml`.
 - `youtube` is the only category an override may drop.
-- A missing, symlinked or non-regular hosts file is refused, never created.
-  A managed block with no end marker is refused too, rather than guessing
-  where our lines stop and deleting what follows. Writes are atomic and keep
-  the file's mode and owner.
-- Applying the same state twice writes nothing, so polling every minute does
-  not churn the file.
+- The writer refuses missing, symlinked, or non-regular files and malformed
+  marker sequences. It checks for external changes just before an atomic
+  replacement and retries from the current file if it detects a conflict.
+  Stop `focusd` before editing the real hosts file by hand to avoid racing
+  the final rename.
+- The daemon rechecks the hosts file while running and restores the managed
+  entries if an external edit removes them during a lock. An already-correct
+  file needs no write.
 
 Try it against a copy (never `/etc/hosts` in this milestone):
 

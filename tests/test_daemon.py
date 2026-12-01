@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from focus import calendar_feed, daemon, fetch
+from focus import calendar_feed, daemon, fetch, recovery, service_paths
 from focus.__main__ import main as cli_main
 from focus.config import ConfigError, load_config
 from focus.hosts import apply, read_block
@@ -78,6 +78,36 @@ async def eventually(predicate):
     async with asyncio.timeout(4):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_reconciles_hosts_after_external_edit(paths, monkeypatch, locked):
+    runtime, state, hosts, config_path = paths
+    now = CALENDAR_START
+    config = load_config(config_path, development=True)
+    service = daemon.FocusDaemon(
+        config, runtime, state, os.getuid(), os.getgid(), FixtureWorker()
+    )
+    if locked:
+        service.policy.manual_on(1, now)
+    edited = ORIGINAL + "192.0.2.10 printer.local\n"
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        clock = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: clock[0])
+        service._reconcile_hosts(now, 0)
+        hosts.write_text(edited)
+        if not locked:
+            apply(hosts, ["stale.example"])
+        clock[0] += 2
+        service._reconcile_hosts(now, 2)
+        result = hosts.read_text()
+        assert result.startswith(edited)
+        assert ("www.youtube.com" in result) is locked
+        assert "stale.example" not in result
+
+    asyncio.run(run())
 
 
 def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
@@ -495,7 +525,9 @@ def test_cached_calendar_timeout_reaps_child(tmp_path, monkeypatch):
 def test_production_hosts_requires_trusted_file(monkeypatch, uid, mode):
     calls = []
     path = Path("/etc/hosts")
-    monkeypatch.setattr(daemon, "_directory", lambda parent, **_: calls.append(parent))
+    monkeypatch.setattr(
+        service_paths, "check_directory", lambda parent, **_: calls.append(parent)
+    )
     monkeypatch.setattr(
         Path,
         "lstat",
@@ -504,6 +536,122 @@ def test_production_hosts_requires_trusted_file(monkeypatch, uid, mode):
     with pytest.raises(ConfigError, match="root-owned"):
         daemon._production_hosts(path)
     assert calls == [path.parent]
+
+
+@pytest.fixture
+def systemd_args(paths, monkeypatch):
+    runtime, state, hosts, config = paths
+    monkeypatch.setattr(os, "getresuid", lambda: (0, 0, 0))
+
+    # Treat the pytest sandbox as a trusted root-owned deployment tree.
+    def trusted_directory(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(daemon, "_directory", trusted_directory)
+    monkeypatch.setattr(recovery, "check_directory", trusted_directory)
+    monkeypatch.setattr(service_paths, "check_directory", trusted_directory)
+    original_lstat = Path.lstat
+
+    def root_owned(path):
+        info = original_lstat(path)
+        return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+
+    monkeypatch.setattr(Path, "lstat", root_owned)
+    return [
+        "--config",
+        str(config),
+        "--state-dir",
+        str(state),
+        "--runtime-dir",
+        str(runtime),
+        "--service-hosts-path",
+        str(hosts),
+    ]
+
+
+def test_systemd_cleanup_preserves_outside_lines_with_invalid_config(
+    paths, systemd_args
+):
+    _, _, hosts, config = paths
+    original = b"127.0.0.1 localhost\r\n# preserve \xff\r\n"
+    hosts.write_bytes(original)
+    apply(hosts, ["stale.example"])
+    config.write_text("invalid TOML")
+
+    assert daemon.main([*systemd_args, "--cleanup-hosts"]) == 0
+    assert hosts.read_bytes() == original
+    assert daemon.main([*systemd_args, "--cleanup-hosts"]) == 0
+    assert hosts.read_bytes() == original
+
+
+def test_systemd_start_rejects_mismatched_hosts_path(
+    paths, systemd_args, monkeypatch, capsys
+):
+    _, _, hosts, config = paths
+    other = hosts.with_name("other")
+    other.write_text(ORIGINAL)
+    config.write_text(config.read_text().replace(str(hosts), str(other)))
+    monkeypatch.setattr(
+        daemon, "load_config", lambda path, **_: load_config(path, development=True)
+    )
+
+    assert daemon.main(systemd_args) == 1
+    assert "must match" in capsys.readouterr().err
+    assert hosts.read_text() == other.read_text() == ORIGINAL
+
+
+def test_systemd_cleanup_rejects_symlink(paths, systemd_args):
+    _, _, hosts, _ = paths
+    actual = hosts.rename(hosts.with_name("actual"))
+    apply(actual, ["stale.example"])
+    before = actual.read_bytes()
+    hosts.symlink_to(actual)
+
+    assert daemon.main([*systemd_args, "--cleanup-hosts"]) == 1
+    assert actual.read_bytes() == before
+
+
+def test_systemd_cleanup_refuses_owned_runtime(paths, systemd_args, capsys):
+    runtime, _, hosts, _ = paths
+    apply(hosts, ["stale.example"])
+    with daemon.own_runtime(runtime):
+        assert daemon.main([*systemd_args, "--cleanup-hosts"]) == 1
+    assert "already owns" in capsys.readouterr().err
+    assert "stale.example" in hosts.read_text()
+
+
+def test_systemd_cleanup_surfaces_unterminated_block(paths, systemd_args, capsys):
+    _, _, hosts, _ = paths
+    broken = ORIGINAL + "# >>> focusd managed block\n"
+    hosts.write_text(broken)
+
+    assert daemon.main([*systemd_args, "--cleanup-hosts"]) == 1
+    assert "no end marker" in capsys.readouterr().err
+    assert hosts.read_text() == broken
+
+
+def test_recovery_entry_point_loads_without_calendar_dependencies():
+    code = (
+        "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "runpy.run_module('focus.recovery', run_name='__main__')"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            code,
+            str(Path(daemon.__file__).parents[1]),
+            "--help",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "hosts_path" in result.stdout
 
 
 def test_stop_cancels_startup_cache_and_reconciles_hosts(paths, monkeypatch):

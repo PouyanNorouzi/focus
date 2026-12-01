@@ -6,9 +6,9 @@ the [design](design.md) for project requirements.
 
 ## Current handoff
 
-Calendar parsing, the temporary-file hosts writer, the Steam and Lutris
-process watcher, and TOML configuration are integrated in `focusd`.
-The CLI and custom Waybar module are at the milestone 6 review.
+The root-owned service is installed and in use with the private calendar
+and the real hosts file. The desktop Waybar uses the Focus module.
+Boot enablement and post-reboot verification are pending.
 The [detailed hosts plan](superpowers/plans/2026-11-27-milestone-2-hosts-writer.md)
 records the original implementation steps.
 
@@ -90,11 +90,11 @@ records the original implementation steps.
 
 ## 7. Root-owned installation
 
-- [ ] Review the root-facing files and deployment paths before running any
+- [x] Review the root-facing files and deployment paths before running any
   installation commands.
-- [ ] With explicit authorization in the session, install the root-owned
+- [x] With explicit authorization in the session, install the root-owned
   package, config, and systemd unit. Enter the private calendar URL locally.
-- [ ] Verify startup and shutdown reconciliation, service restart and reboot,
-  and the root-only emergency stop. Use temporary hosts files until explicitly
-  authorized to use the real hosts file. Keep privilege changes free of
-  sudoers entries and passwordless access.
+- [x] Verify startup and shutdown reconciliation and crash recovery with
+  a hosts copy. Verify the real hosts block and root-only emergency stop
+  after cutover.
+- [ ] Enable the service at boot and verify it after a reboot.

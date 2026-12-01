@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
-from .calendar import State, evaluate, parse_events
-from .fetch import fetch_calendar
+from .calendar import State, evaluate
+from .calendar_feed import load_cached_calendar, refresh_calendar
+from .fetch import write_cache
 
 DEFAULT_CACHE = Path.home() / ".cache" / "focus" / "calendar.ics"
-
-# How far ahead to expand recurring events when looking for the next lock.
-_LOOKAHEAD_DAYS = 400
 
 
 def describe_state(state: State) -> str:
@@ -25,6 +24,18 @@ def describe_state(state: State) -> str:
     if state.title:
         label += f" ({state.title})"
     return label
+
+
+async def _check(url: str, cache: Path, now: datetime) -> str:
+    snapshot = await refresh_calendar(url, now)
+    if snapshot is not None:
+        text, events = snapshot
+        write_cache(cache, text)
+        return describe_state(evaluate(events, now=now))
+    events = await load_cached_calendar(cache, now)
+    if events is None:
+        return "open (no calendar data)"
+    return describe_state(evaluate(events, now=now)) + " (cached)"
 
 
 def main(argv=None) -> int:
@@ -50,25 +61,7 @@ def main(argv=None) -> int:
     if not args.url:
         parser.error("no calendar URL: pass --url or set FOCUS_CALENDAR_URL")
 
-    result = fetch_calendar(args.url, cache_path=args.cache)
-    if result is None:
-        print("open (no calendar data)")
-        return 0
-
-    now = datetime.now(UTC)
-    try:
-        events = parse_events(
-            result.text, now - timedelta(days=1), now + timedelta(days=_LOOKAHEAD_DAYS)
-        )
-    except Exception:  # noqa: BLE001 - a bad feed must fail open, never crash
-        # A malformed feed must never crash the caller; stay open instead.
-        print("open (no calendar data)")
-        return 0
-
-    line = describe_state(evaluate(events, now=now))
-    if result.from_cache:
-        line += " (cached)"
-    print(line)
+    print(asyncio.run(_check(args.url, args.cache, datetime.now(UTC))))
     return 0
 
 

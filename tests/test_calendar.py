@@ -1,7 +1,7 @@
 """Tests for the calendar logic: parsing, recurrence, overlap, and fetch fallback."""
 
 import http.client
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from focus.calendar import DEFAULT_LOCK_KEYWORDS, Event, State, evaluate, parse_events
@@ -271,6 +271,39 @@ def test_fetch_success_writes_cache(tmp_path):
     assert result.text == GOOD
     assert result.from_cache is False
     assert cache.read_text() == GOOD
+
+
+def test_oversized_feed_uses_last_good_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "cache.ics"
+    cache.write_text(GOOD)
+    feed = tmp_path / "feed.ics"
+    feed.write_text(GOOD + "\n" * 64)
+    monkeypatch.setattr("focus.fetch.MAX_CALENDAR_BYTES", 64, raising=False)
+    result = fetch_calendar(feed.as_uri(), cache_path=cache)
+    assert result is not None and result.from_cache
+    assert cache.read_text() == GOOD
+
+
+def test_diagnostic_does_not_cache_invalid_recurrence(tmp_path, capsys):
+    now = datetime.now(UTC)
+    start = (now - timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ")
+    calendar = ical(
+        "BEGIN:VEVENT",
+        "UID:x@test",
+        f"DTSTART:{start}",
+        "DURATION:PT1H",
+        "SUMMARY:Project",
+        "RRULE:FREQ=DAILY;COUNT=2",
+        "END:VEVENT",
+    )
+    cache = tmp_path / "cache.ics"
+    cache.write_text(calendar)
+    bad = tmp_path / "bad.ics"
+    bad.write_text(calendar.replace("FREQ=DAILY", "FREQ=INVALID"))
+    assert main(["--url", bad.as_uri(), "--cache", str(cache)]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("locked until") and "(cached)" in output
+    assert cache.read_bytes() == calendar.encode()
 
 
 def test_fetch_does_not_overwrite_cache_with_non_calendar_response(tmp_path):

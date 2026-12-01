@@ -19,12 +19,9 @@ from .blocklist import (
     validate_hosts,
 )
 from .calendar import DEFAULT_LOCK_KEYWORDS
+from .service_paths import ConfigError
 
 DEFAULT_CONFIG_PATH = Path("/etc/focus/config.toml")
-
-
-class ConfigError(ValueError):
-    """The configuration could not be read or validated."""
 
 
 @dataclass(frozen=True)

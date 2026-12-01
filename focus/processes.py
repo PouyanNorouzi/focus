@@ -149,7 +149,7 @@ def terminate_process(fd: int) -> bool:
     """Send SIGTERM using the same process handle used to read metadata."""
     try:
         signal.pidfd_send_signal(fd, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
     return True
 
@@ -190,8 +190,14 @@ class AppWatcher:
                 self._handles = retained.pop_all()
                 self._tracked = tracked
 
-            return [
-                pid
-                for pid, fd in tracked.items()
-                if _owned_by(fd, self._uid) and terminate_process(fd)
-            ]
+            sent = []
+            denied = False
+            for pid, fd in tracked.items():
+                try:
+                    if _owned_by(fd, self._uid) and terminate_process(fd):
+                        sent.append(pid)
+                except PermissionError:
+                    denied = True
+            if denied:
+                raise PermissionError("could not signal a selected launcher or game")
+            return sent

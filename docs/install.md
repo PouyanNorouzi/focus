@@ -1,0 +1,161 @@
+# Install focusd on Arch Linux
+
+Review [the unit](../deploy/focusd.service), [the CLI wrapper](../deploy/focus),
+[the cleanup entry point](../focus/recovery.py),
+and the root-facing paths in [the daemon](../focus/daemon.py),
+[configuration loader](../focus/config.py), and [hosts writer](../focus/hosts.py)
+before running privileged commands. The daemon and calendar helper run as root.
+The launcher watcher drops to the configured desktop user.
+
+## Build and stage
+
+From the repository root, use Arch's system Python and the development virtual
+environment. Arch's `python`, `python-pip`, `util-linux`, and `systemd` packages
+provide the runtime and tools.
+
+```sh
+focus_stage=$(mktemp -d)
+.venv/bin/python -m pip wheel --wheel-dir "$focus_stage/wheels" .
+/usr/bin/python -m venv "$focus_stage/venv"
+"$focus_stage/venv/bin/python" -m pip install --no-index --only-binary=:all: \
+  --find-links "$focus_stage/wheels" focus
+"$focus_stage/venv/bin/python" -m pip check
+"$focus_stage/venv/bin/python" -I -m focus.daemon --help
+"$focus_stage/venv/bin/python" -I -m focus --help
+sed -e "s|/opt/focus/venv/bin/python|$focus_stage/venv/bin/python|g" \
+  -e "s|/opt/focus/focusd-cleanup|$focus_stage/focusd-cleanup|g" \
+  deploy/focusd.service > "$focus_stage/focusd.service"
+cp "$focus_stage"/wheels/focus-*.whl "$focus_stage/recovery.whl"
+sed "s|/opt/focus/recovery.whl|$focus_stage/recovery.whl|g" \
+  deploy/focusd-cleanup > "$focus_stage/focusd-cleanup"
+chmod 0755 "$focus_stage/focusd-cleanup"
+"$focus_stage/focusd-cleanup" --help
+systemd-analyze verify "$focus_stage/focusd.service"
+```
+
+## Install and test with a hosts copy
+
+Run this section only after explicit approval for sudo and systemd installation.
+These commands assume a first install. If an install, config, or unit already
+exists, stop here and review those files before replacing anything.
+Use `/usr/local/bin/focus` explicitly throughout verification. An older
+`focus` script earlier on your PATH can have its own hosts block and timer.
+Check that any legacy blocker is inactive before switching to the real hosts
+file.
+
+```sh
+sudo install -d -o root -g root -m 0755 /opt/focus
+sudo install -d -o root -g root -m 0700 /opt/focus/wheels /etc/focus
+sudo install -o root -g root -m 0600 "$focus_stage"/wheels/*.whl /opt/focus/wheels/
+sudo /usr/bin/python -I -m venv /opt/focus/venv
+sudo /opt/focus/venv/bin/python -I -m pip --isolated install --no-index \
+  --only-binary=:all: --find-links /opt/focus/wheels focus
+sudo /opt/focus/venv/bin/python -I -m pip check
+sudo install -o root -g root -m 0600 "$focus_stage/recovery.whl" /opt/focus/recovery.whl
+sudo install -o root -g root -m 0755 deploy/focusd-cleanup /opt/focus/focusd-cleanup
+sudo install -o root -g root -m 0755 deploy/focus /usr/local/bin/focus
+sudo install -o root -g root -m 0644 deploy/focusd.service /etc/systemd/system/focusd.service
+sudo install -o root -g root -m 0644 /etc/hosts /etc/focus/hosts.stage
+sudo install -o root -g root -m 0600 focus/config.example.toml /etc/focus/staging.toml
+sudo install -d -o root -g root -m 0755 /etc/systemd/system/focusd.service.d
+sudo install -d -o root -g root -m 0700 /var/lib/focus-staging
+```
+
+Edit `/etc/focus/staging.toml` with `sudoedit`. Set `[calendar].url` to
+`https://127.0.0.1:1/calendar.ics`, `[hosts].path` to
+`/etc/focus/hosts.stage`, and `[apps].desktop_user` to your login name.
+For quick checks set `poll_interval_seconds = 2` and set the YouTube
+wait and duration to 5 and 15 seconds in the staging config.
+
+Create `/etc/systemd/system/focusd.service.d/staging.conf` with `sudoedit`.
+
+```ini
+[Service]
+Environment=FOCUS_CONFIG_PATH=/etc/focus/staging.toml
+Environment=FOCUS_HOSTS_PATH=/etc/focus/hosts.stage
+StateDirectory=
+StateDirectory=focus-staging
+StateDirectoryMode=0700
+```
+
+After reloading systemd, run
+`systemctl show focusd.service -p Environment -p StateDirectoryMode`.
+Confirm the staging TOML, the hosts-copy path, and mode `0700` are active
+before starting the unit. Resetting `StateDirectory` also resets its mode.
+Add the [Waybar module](../README.md#waybar) to your desktop configuration
+and reload Waybar before checking its display.
+
+Seed the test cache with a two-minute Project block so the service can start
+locked even though the synthetic URL cannot be fetched. Repeat from a stopped
+service whenever a fresh block is needed.
+
+```sh
+{
+  printf '%s\n' BEGIN:VCALENDAR VERSION:2.0 'PRODID:-//focus//staging//EN' BEGIN:VEVENT
+  printf '%s\n' UID:focus-stage@example.invalid "DTSTART:$(date -u +%Y%m%dT%H%M%SZ)"
+  printf '%s\n' DURATION:PT2M SUMMARY:Project END:VEVENT END:VCALENDAR
+} > "$focus_stage/calendar.ics"
+sudo install -o root -g root -m 0600 "$focus_stage/calendar.ics" /var/lib/focus-staging/calendar.ics
+sudo systemctl daemon-reload
+sudo systemctl start focusd.service
+```
+
+- Give the daemon a few seconds to load the cache and open its socket after
+  systemd starts it. Confirm `/usr/local/bin/focus status` reports a cached lock and the Waybar
+  module displays it. Check that the copy has just one managed block. During
+  the lock, use a disposable Steam or Lutris session to check that it closes.
+- Run `/usr/local/bin/focus override youtube`, enter a test reason, and inspect the copy
+  before the wait, while YouTube is open, and after expiry. Verify the hard-lock
+  entries stay in place and the block disappears when the event ends.
+- During a fresh lock, run
+  `sudo systemctl kill --kill-whom=main --signal=SIGKILL focusd.service`.
+  Watch the copy through the restart delay. The block should disappear before
+  the restarted daemon reapplies the cached lock. Confirm with the unit journal
+  and the managed markers.
+- Run `sudo systemctl restart focusd.service`, then
+  `sudo systemctl stop focusd.service`. Check the stopped unit stays inactive,
+  the socket is gone, and `sudo cmp /etc/hosts /etc/focus/hosts.stage` succeeds
+  if the original file ends with a newline. The writer adds a final newline to
+  a file that lacks one.
+
+## Switch to real enforcement
+
+Get explicit approval to write to `/etc/hosts` before this step. Keep the
+service stopped, save a private backup, and replace the staging settings.
+
+```sh
+sudo install -o root -g root -m 0600 /etc/hosts /etc/focus/hosts.before-focusd
+sudo install -o root -g root -m 0600 focus/config.example.toml /etc/focus/config.toml
+sudoedit /etc/focus/config.toml
+```
+
+Enter the main calendar's private iCal URL directly in the editor, set the
+desktop login name, and leave the hosts target at `/etc/hosts`. Remove the
+staging drop-in, run `sudo systemctl daemon-reload`, and start the service.
+Use a real calendar lock to check that Zen blocks the expected domains on
+reload, Steam and Lutris close, and Waybar reports the transition. Check that
+the managed block clears at the end. Test the emergency stop during a lock
+with `sudo systemctl stop focusd.service`. Then run
+`sudo systemctl enable --now focusd.service` and verify the service, CLI, and
+hosts state after an approved reboot.
+
+## Arch Python upgrades
+
+Stop and disable the service before upgrading the system Python to a new minor
+version. After the upgrade, rebuild the wheelhouse with the new interpreter,
+replace the root-owned virtual environment using the installation steps above,
+and verify `pip check` and both isolated module entry points. Re-enable and
+start the service after those checks pass. Keep `/opt/focus/recovery.whl` in sync
+with the installed package on upgrades. Post-stop cleanup uses that wheel and
+the system Python, so it can run when the virtual environment is broken.
+
+## Stop or roll back
+
+Run `sudo systemctl disable --now focusd.service` before removing the unit or
+installed Python files. Use `sudo journalctl -u focusd.service -b` to diagnose
+startup or cleanup failures. If a managed block remains, review the error and
+use `sudoedit /etc/hosts` to remove only the lines from the begin marker through
+the end marker. For malformed markers, compare with the private backup to
+identify the owned lines before editing. Keep the service stopped while
+editing hosts by hand, and preserve other changes made since the backup.
+Keep private config, state, and backups outside the repository.

@@ -8,6 +8,7 @@ between the two marker comments.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import stat
 import sys
@@ -18,15 +19,14 @@ from io import StringIO
 from pathlib import Path
 
 from .blocklist import BlocklistError, hosts_for, validate_hosts
+from .service_paths import ConfigError, check_directory
 
 BEGIN_MARKER = "# >>> focusd managed block — do not edit"
 END_MARKER = "# <<< focusd managed block"
 
-# The block is persistent state in a file that survives upgrades, so the
-# markers are matched by a stable prefix: rewording the full marker later
-# must not turn old entries into unowned, permanently blocking lines.
-_BEGIN_PREFIX = "# >>> focusd managed block"
-_END_PREFIX = "# <<< focusd managed block"
+_BEGIN_MARKERS = frozenset(
+    {BEGIN_MARKER, "# >>> focusd managed block", "# >>> focusd managed block (v1)"}
+)
 
 
 class HostsError(Exception):
@@ -43,28 +43,31 @@ class WriteResult:
     text: str
 
 
-def _strip(text: str) -> str:
-    """Remove every managed block; refuse a block with no end marker.
-
-    A begin marker with no end marker means the file was hand-edited or
-    truncated. Guessing where our lines stop would delete whatever follows,
-    so we refuse and leave the file for a human.
-    """
+def _split_blocks(text: str) -> tuple[list[str], list[list[str]]]:
+    """Separate well-formed managed blocks from the surrounding file."""
     kept: list[str] = []
-    inside = False
+    blocks: list[list[str]] = []
+    block: list[str] | None = None
     for line in StringIO(text):
         marker = line.strip(" \t\r\n")
-        if marker.startswith(_BEGIN_PREFIX):
-            inside = True
-            continue
-        if marker.startswith(_END_PREFIX):
-            inside = False
-            continue
-        if not inside:
+        if marker in _BEGIN_MARKERS:
+            if block is not None:
+                raise HostsError(
+                    "nested managed block begin marker; fix the file by hand"
+                )
+            block = []
+        elif marker == END_MARKER:
+            if block is None:
+                raise HostsError("stray managed block end marker; fix the file by hand")
+            blocks.append(block)
+            block = None
+        elif block is None:
             kept.append(line)
-    if inside:
+        else:
+            block.append(line)
+    if block is not None:
         raise HostsError("managed block has no end marker; fix the file by hand")
-    return "".join(kept)
+    return kept, blocks
 
 
 def _newline(text: str) -> str:
@@ -75,7 +78,8 @@ def _newline(text: str) -> str:
 
 def render(text: str, hosts: Sequence[str]) -> str:
     """The file's text with exactly one managed block for `hosts`, or none."""
-    base = _strip(text)
+    kept, _ = _split_blocks(text)
+    base = "".join(kept)
     if not hosts:
         return base
     newline = _newline(base)
@@ -91,24 +95,58 @@ def render(text: str, hosts: Sequence[str]) -> str:
 
 def read_block(text: str) -> tuple[bool, list[str]]:
     """Whether a managed block is present, and which hosts it names."""
-    present = False
-    inside = False
+    _, blocks = _split_blocks(text)
     hosts: list[str] = []
-    for line in StringIO(text):
-        marker = line.strip(" \t\r\n")
-        if marker.startswith(_BEGIN_PREFIX):
-            present = inside = True
-            continue
-        if marker.startswith(_END_PREFIX):
-            inside = False
-            continue
-        if inside:
+    for block in blocks:
+        for line in block:
             fields = line.split()
             if len(fields) >= 2 and fields[1] not in hosts:
                 hosts.append(fields[1])
-    if inside:
-        raise HostsError("managed block has no end marker; fix the file by hand")
-    return present, hosts
+    return bool(blocks), hosts
+
+
+def _read_snapshot(path: Path) -> tuple[str, os.stat_result, dict[str, bytes]]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError as exc:
+        raise HostsError(f"hosts file is missing: {path}") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise HostsError(f"refusing to open a symlink: {path}") from exc
+        raise HostsError(f"cannot open {path}: {exc}") from exc
+    try:
+        try:
+            info = os.fstat(fd)
+        except OSError as exc:
+            raise HostsError(f"cannot stat {path}: {exc}") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise HostsError(f"not a regular file: {path}")
+        if os.geteuid() == 0 and (info.st_uid != 0 or info.st_mode & 0o022):
+            raise HostsError(
+                f"hosts file must be root-owned and writable only by root: {path}"
+            )
+        try:
+            with open(fd, "rb", closefd=False) as handle:
+                current = handle.read().decode("utf-8", "surrogateescape")
+            attributes = {name: os.getxattr(fd, name) for name in os.listxattr(fd)}
+        except OSError as exc:
+            raise HostsError(f"cannot read {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+    return current, info, attributes
+
+
+def _snapshot_key(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResult:
@@ -118,17 +156,11 @@ def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResul
         raise HostsError("hosts must be a sequence of hostnames, not a string")
     if not path.is_absolute():
         raise HostsError(f"hosts path must be absolute: {path}")
-    if path.is_symlink():
-        raise HostsError(f"refusing to replace a symlink: {path}")
-    if not path.exists():
-        raise HostsError(f"hosts file does not exist: {path}")
-    try:
-        info = path.stat()
-    except OSError as exc:
-        raise HostsError(f"cannot stat {path}: {exc}") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise HostsError(f"not a regular file: {path}")
-
+    if os.geteuid() == 0:
+        try:
+            check_directory(path.parent, private=False, production=True)
+        except (ConfigError, OSError) as exc:
+            raise HostsError(f"unsafe hosts directory: {path.parent}") from exc
     # Validate here, not only in the caller: this is the function that will
     # run as root, and a newline in a hostname would inject lines of its own.
     try:
@@ -136,44 +168,52 @@ def apply(path: Path, hosts: Sequence[str], dry_run: bool = False) -> WriteResul
     except BlocklistError as exc:
         raise HostsError(str(exc)) from exc
 
-    try:
-        # Bytes, not read_text: universal newline translation would turn a
-        # CRLF file into LF and rewrite every line we do not own.
-        current = path.read_bytes().decode("utf-8", "surrogateescape")
-    except OSError as exc:
-        raise HostsError(f"cannot read {path}: {exc}") from exc
-
-    desired = render(current, cleaned)
-    result = WriteResult(
-        changed=desired != current,
-        path=path,
-        host_count=len(cleaned),
-        text=desired,
-    )
-    if dry_run or not result.changed:
-        return result
-
-    _write_atomic(path, desired, info)
-    return result
+    for _ in range(3):
+        current, info, attributes = _read_snapshot(path)
+        desired = render(current, cleaned)
+        result = WriteResult(
+            changed=desired != current,
+            path=path,
+            host_count=len(cleaned),
+            text=desired,
+        )
+        if (
+            dry_run
+            or not result.changed
+            or _write_atomic(path, desired, info, attributes)
+        ):
+            return result
+    raise HostsError(f"hosts file kept changing during reconciliation: {path}")
 
 
-def _write_atomic(path: Path, text: str, info: os.stat_result) -> None:
-    """Replace the file in one step, keeping its mode and owner."""
+def _write_atomic(
+    path: Path, text: str, info: os.stat_result, attributes: dict[str, bytes]
+) -> bool:
+    """Replace the file if the original snapshot still matches."""
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".focus-hosts-")
         with os.fdopen(fd, "wb") as handle:
             handle.write(text.encode("utf-8", "surrogateescape"))
             handle.flush()
+            os.fchown(fd, info.st_uid, info.st_gid)
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+            for name in os.listxattr(fd):
+                if name not in attributes:
+                    os.removexattr(fd, name)
+            for name, value in attributes.items():
+                os.setxattr(fd, name, value)
             os.fsync(handle.fileno())
-        os.chmod(tmp, stat.S_IMODE(info.st_mode))
         try:
-            os.chown(tmp, info.st_uid, info.st_gid)
-        except OSError:
-            pass
+            current = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if _snapshot_key(current) != _snapshot_key(info):
+            return False
         os.replace(tmp, path)
         tmp = None
         _fsync_dir(path.parent)
+        return True
     except OSError as exc:
         raise HostsError(f"cannot write {path}: {exc}") from exc
     finally:
@@ -221,6 +261,13 @@ def main(argv: list[str] | None = None) -> int:
         "--print", action="store_true", dest="show", help="print the resulting file"
     )
     args = parser.parse_args(argv)
+
+    if os.geteuid() == 0:
+        print(
+            "the development hosts command requires an unprivileged user",
+            file=sys.stderr,
+        )
+        return 2
 
     path = args.path.expanduser()
     if path.resolve() == Path("/etc/hosts").resolve():

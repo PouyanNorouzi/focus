@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import resource
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,8 @@ from .calendar import Event, parse_events
 
 REFRESH_TIMEOUT = 30
 CACHE_TIMEOUT = 5
+MAX_WORKER_MEMORY = 256 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 
 
 def expand(text: str, now: datetime) -> list[Event] | None:
@@ -101,8 +104,12 @@ async def load_cached_calendar(path: Path, now: datetime) -> list[Event] | None:
 
 
 if __name__ == "__main__":
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    if soft == resource.RLIM_INFINITY or soft > MAX_WORKER_MEMORY:
+        resource.setrlimit(resource.RLIMIT_AS, (MAX_WORKER_MEMORY, hard))
     source, timestamp, cached = json.load(sys.stdin)
-    json.dump(
-        _fetch_snapshot(source, datetime.fromisoformat(timestamp), cached=cached),
-        sys.stdout,
-    )
+    snapshot = _fetch_snapshot(source, datetime.fromisoformat(timestamp), cached=cached)
+    payload = json.dumps(snapshot, ensure_ascii=False).encode()
+    if len(payload) > MAX_SNAPSHOT_BYTES:
+        raise SystemExit(1)
+    sys.stdout.buffer.write(payload)

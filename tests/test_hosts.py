@@ -63,8 +63,53 @@ def test_render_refuses_an_unterminated_block():
         render(text, [])
 
 
-def test_render_drops_a_stray_end_marker():
-    assert render(BASE + END_MARKER + "\n", []) == BASE
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        END_MARKER + "\n",
+        BEGIN_MARKER
+        + "\n192.0.2.10 printer.local\n"
+        + BEGIN_MARKER
+        + "\n"
+        + END_MARKER
+        + "\n",
+    ],
+)
+def test_apply_refuses_malformed_markers(tmp_path, suffix):
+    target = tmp_path / "hosts"
+    original = BASE + suffix
+    target.write_text(original)
+    with pytest.raises(HostsError, match="marker"):
+        apply(target, [])
+    with pytest.raises(HostsError, match="marker"):
+        read_block(original)
+    assert target.read_text() == original
+
+
+def test_marker_prefix_lookalikes_are_unrelated_comments():
+    text = BASE + "# >>> focusd managed blocklist note\n192.0.2.10 printer.local\n"
+    assert render(text, []) == text
+    assert read_block(text) == (False, [])
+
+
+def test_matching_comments_with_similar_wording_are_not_managed():
+    text = (
+        BASE
+        + "# >>> focusd managed block examples\n"
+        + "192.0.2.10 printer.local\n"
+        + "# <<< focusd managed block examples\n"
+    )
+    assert render(text, []) == text
+    assert read_block(text) == (False, [])
+
+
+def test_development_hosts_command_refuses_root(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    assert main(["--path", str(target), "--state", "locked"]) == 2
+    assert "unprivileged" in capsys.readouterr().err
+    assert target.read_text() == BASE
 
 
 def test_render_adds_a_newline_when_the_file_has_none():
@@ -153,6 +198,29 @@ def test_apply_preserves_the_mode(tmp_path):
     target.chmod(0o644)
     apply(target, ["a.com"])
     assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_apply_preserves_extended_attributes(tmp_path):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    os.setxattr(target, "user.focus-test", b"preserve")
+    for entries in (["a.com"], []):
+        apply(target, entries)
+        assert os.getxattr(target, "user.focus-test") == b"preserve"
+
+
+def test_apply_leaves_file_intact_if_ownership_cannot_be_set(tmp_path, monkeypatch):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+
+    def deny_chown(*_):
+        raise PermissionError("cannot preserve ownership")
+
+    monkeypatch.setattr(os, "fchown", deny_chown)
+    with pytest.raises(HostsError, match="cannot preserve ownership"):
+        apply(target, ["a.com"])
+    assert target.read_text() == BASE
+    assert list(tmp_path.iterdir()) == [target]
 
 
 def test_apply_preserves_non_utf8_bytes(tmp_path):
@@ -302,6 +370,32 @@ def test_apply_leaves_the_file_alone_when_the_replace_fails(tmp_path, monkeypatc
     assert sorted(p.name for p in tmp_path.iterdir()) == ["hosts"]
 
 
+@pytest.mark.parametrize("save_by_rename", [False, True])
+def test_apply_retries_with_an_external_edit(tmp_path, monkeypatch, save_by_rename):
+    target = tmp_path / "hosts"
+    target.write_text(BASE)
+    edited = BASE + "192.0.2.10 printer.local\n"
+    real_fsync = os.fsync
+    saved = False
+
+    def save_during_write(fd):
+        nonlocal saved
+        if not saved and stat.S_ISREG(os.fstat(fd).st_mode):
+            saved = True
+            if save_by_rename:
+                update = target.with_name("editor-save")
+                update.write_text(edited)
+                update.replace(target)
+            else:
+                target.write_text(edited)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", save_during_write)
+    assert apply(target, ["a.com"]).text == render(edited, ["a.com"])
+    assert target.read_text() == render(edited, ["a.com"])
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_apply_cleans_up_when_the_mode_change_fails(tmp_path, monkeypatch):
     target = tmp_path / "hosts"
     original = b"127.0.0.1 localhost\n"
@@ -310,7 +404,7 @@ def test_apply_cleans_up_when_the_mode_change_fails(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise OSError(1, "Operation not permitted")
 
-    monkeypatch.setattr("focus.hosts.os.chmod", boom)
+    monkeypatch.setattr("focus.hosts.os.fchmod", boom)
     with pytest.raises(HostsError):
         apply(target, ["a.com"])
     assert target.read_bytes() == original
@@ -425,13 +519,13 @@ def test_apply_leaves_the_file_alone_when_the_write_fails(tmp_path, monkeypatch)
 def test_apply_reports_a_stat_failure_as_hosts_error(tmp_path, monkeypatch):
     target = tmp_path / "hosts"
     target.write_text(BASE)
-    real_stat = Path.stat
+    real_fstat = os.fstat
 
-    def flaky(self, *args, **kwargs):
-        if self == target:
+    def flaky(fd):
+        if os.readlink(f"/proc/self/fd/{fd}") == str(target):
             raise OSError(5, "Input/output error")
-        return real_stat(self, *args, **kwargs)
+        return real_fstat(fd)
 
-    monkeypatch.setattr(Path, "stat", flaky)
+    monkeypatch.setattr(os, "fstat", flaky)
     with pytest.raises(HostsError, match="cannot stat"):
         apply(target, ["a.com"])

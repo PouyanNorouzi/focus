@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import fcntl
 import json
 import os
 import pwd
@@ -11,7 +10,7 @@ import signal
 import stat
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,31 +21,16 @@ from .calendar_feed import load_cached_calendar, refresh_calendar
 from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
 from .hosts import HostsError, apply
 from .policy import FocusPolicy, RequestError
+from .recovery import cleanup_hosts
+from .service_paths import check_directory as _directory
+from .service_paths import check_production_hosts as _production_hosts
+from .service_paths import own_runtime
 
 DEFAULT_STATE_DIR = Path("/var/lib/focus")
 SOCKET_NAME = ipc.DEFAULT_SOCKET.name
 CALENDAR_LINK = re.compile(r"https?://\S*(?:\.ics\b|/calendar/ical/)", re.IGNORECASE)
 
 MAX_CLIENTS = 32
-
-
-@contextmanager
-def own_runtime(directory: Path):
-    with os.fdopen(
-        os.open(
-            directory / "focusd.lock",
-            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-            0o600,
-        ),
-        "rb",
-    ) as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise ConfigError("daemon lock must be a regular file")
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ConfigError("focusd already owns this runtime directory") from None
-        yield
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -85,7 +69,7 @@ class FocusDaemon:
         self.wake = asyncio.Event()
         self.clients: set[asyncio.Task] = set()
         self.applied_hosts: tuple[bool, bool] | None = None
-        self.hosts_retry_at = 0.0
+        self.hosts_check_at = 0.0
 
     def _health(self, component: str, healthy: bool) -> None:
         if healthy:
@@ -102,19 +86,15 @@ class FocusDaemon:
             self.policy.youtube_open(now, elapsed),
         )
         clock = asyncio.get_running_loop().time()
-        if (
-            not force
-            and desired == self.applied_hosts
-            and ("hosts" not in self.errors or clock < self.hosts_retry_at)
-        ):
+        if not force and desired == self.applied_hosts and clock < self.hosts_check_at:
             return
+        self.hosts_check_at = clock + 1
         try:
             apply(
                 self.config.hosts_path,
                 hosts_for(*desired, categories=self.config.categories),
             )
         except HostsError:
-            self.hosts_retry_at = clock + 1
             self._health("hosts", False)
         else:
             self._health("hosts", True)
@@ -366,30 +346,6 @@ class FocusDaemon:
                     await self.watcher.close()
 
 
-def _directory(path: Path, *, private: bool, production: bool = False) -> None:
-    if not path.is_absolute() or ".." in path.parts:
-        raise ConfigError("service directories must use absolute paths without '..'")
-    directories = (*reversed(path.parents), path) if production else (path,)
-    for directory in directories:
-        info = directory.lstat()
-        forbidden = 0o077 if private and directory == path else 0o022
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or info.st_mode & forbidden
-        ):
-            raise ConfigError("unsafe service directory ownership or permissions")
-
-
-def _production_hosts(path: Path) -> None:
-    _directory(path.parent, private=False, production=True)
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise ConfigError(
-            "production hosts file must be regular, root-owned, and writable only by root"
-        )
-
-
 def _desktop_identity(config: Config, development: bool) -> tuple[int, int]:
     if development and os.getresuid() != (os.getuid(),) * 3:
         raise ConfigError("development mode requires an unprivileged account")
@@ -425,12 +381,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--state-dir", type=Path)
+    parser.add_argument("--service-hosts-path", type=Path)
+    parser.add_argument("--cleanup-hosts", action="store_true")
     args = parser.parse_args(argv)
     if args.development and None in (args.config, args.runtime_dir, args.state_dir):
         parser.error("development requires --config, --runtime-dir, and --state-dir")
+    if args.development and (args.cleanup_hosts or args.service_hosts_path is not None):
+        parser.error("systemd hosts options require production mode")
+    if args.cleanup_hosts and args.service_hosts_path is None:
+        parser.error("--cleanup-hosts requires --service-hosts-path")
     try:
         if not args.development and os.getresuid() != (0, 0, 0):
             raise ConfigError("production focusd requires root")
+        runtime = args.runtime_dir or ipc.DEFAULT_SOCKET.parent
+        if args.cleanup_hosts:
+            cleanup_hosts(args.service_hosts_path, runtime)
+            return 0
+
         config_path = args.config or DEFAULT_CONFIG_PATH
         if not args.development:
             _directory(config_path.parent, private=False, production=True)
@@ -442,18 +409,22 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 raise ConfigError("development requires a temporary hosts file")
         else:
+            if (
+                args.service_hosts_path is not None
+                and config.hosts_path != args.service_hosts_path
+            ):
+                raise ConfigError("hosts.path must match the systemd hosts path")
             _production_hosts(config.hosts_path)
-        runtime = args.runtime_dir or ipc.DEFAULT_SOCKET.parent
         state = args.state_dir or DEFAULT_STATE_DIR
         _directory(runtime, private=args.development, production=not args.development)
         _directory(state, private=True, production=not args.development)
         uid, gid = _desktop_identity(config, args.development)
         service = FocusDaemon(config, runtime, state, uid, gid, AppWorker(uid, gid))
         asyncio.run(_run_service(service))
-    except ConfigError as exc:
+    except (ConfigError, HostsError) as exc:
         print(f"focusd: {exc}", file=sys.stderr)
         return 1
-    except (OSError, HostsError, RuntimeError):
+    except (OSError, RuntimeError):
         print("focusd: could not run or clean up the service", file=sys.stderr)
         return 1
     return 0

@@ -1,6 +1,6 @@
 {
   "custom/focus": {
-    "exec": "focus status --json",
+    "exec": "/usr/local/bin/focus status --json",
     "return-type": "json",
     "interval": 15,
     "format": "{text}",
