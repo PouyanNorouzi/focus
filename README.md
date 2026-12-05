@@ -74,6 +74,11 @@ and pass the temporary socket before the `status` subcommand:
 /absolute/path/to/focus/.venv/bin/focus --socket /absolute/path/to/run/focus.sock status --json
 ```
 
+## Zen Browser
+
+The optional companion replaces open YouTube pages during a lock in the Main
+and Focus profiles. See the [Zen setup and testing guide](browser/README.md).
+
 ## Calendar diagnostic
 
 For the standalone calendar diagnostic, source a gitignored environment file

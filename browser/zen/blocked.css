@@ -1,0 +1,22 @@
+:root {
+  color-scheme: light dark;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+body {
+  display: grid;
+  min-height: 100vh;
+  margin: 0;
+  padding: 1.5rem;
+  box-sizing: border-box;
+  place-items: center;
+}
+main {
+  width: min(100%, 25rem);
+}
+h1 {
+  margin: 0;
+}
+button {
+  font: inherit;
+  padding: 0.5rem 0.9rem;
+}

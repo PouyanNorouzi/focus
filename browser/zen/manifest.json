@@ -1,0 +1,25 @@
+{
+  "manifest_version": 2,
+  "name": "Focus YouTube Blocker",
+  "version": "1.0.0",
+  "description": "Show the Focus block page in Zen when focusd blocks YouTube.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "focus-youtube@focus.local",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "background": {
+    "scripts": ["youtube.js", "background.js"],
+    "persistent": true
+  },
+  "permissions": [
+    "nativeMessaging",
+    "webRequest",
+    "webRequestBlocking",
+    "*://*.youtube.com/*",
+    "*://*.youtu.be/*",
+    "*://*.youtube-nocookie.com/*"
+  ],
+  "web_accessible_resources": ["blocked.html"]
+}

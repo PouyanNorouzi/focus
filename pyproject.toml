@@ -21,6 +21,7 @@ dev = [
 [project.scripts]
 focus = "focus.__main__:main"
 focusd = "focus.daemon:main"
+focus-browser-host = "focus.browser_host:main"
 
 [tool.setuptools.packages.find]
 include = ["focus*"]
