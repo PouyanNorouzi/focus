@@ -51,7 +51,8 @@ Behavior:
 - At a locking block's start: hosts-file entries (inside marked lines `focusd` owns) go on for all categories, and a watcher stops Steam and Lutris (and games they launch) while locked. At its end everything is removed and the hosts file is restored.
 - YouTube override: the CLI asks, `focusd` waits, then YouTube entries come off. It ends at the block's end or after a time limit, whichever is first, and then YouTube is blocked again for the rest of the block.
 - Manual `focus on [minutes]` works any time. Manual off is not available during a calendar lock.
-- Failure behavior: if the calendar cannot be fetched, use the last good copy for events it already holds; if there is nothing cached, stay open. On start or stop of the service, reconcile the hosts file with the marked section so a crash never leaves stale entries. Stopping the service (`systemctl stop`, needs root) is the accepted emergency exit.
+- Failure behavior: if the calendar cannot be fetched, use the last good copy for events it already holds; if there is nothing cached, stay open. On start or stop of the service, reconcile the hosts file with the marked section so a crash never leaves stale entries.
+- Emergency exit: stop the service as root. The [optional systemd stop guard](install.md#optional-stop-guard) refuses direct stops and restarts even under sudo, and restarts the daemon after a clean process exit. With the guard enabled, suspend its drop-in and reload systemd before stopping the service. The guard adds friction to an impulsive stop while preserving the desktop account's sudo access.
 
 Waybar sketch:
 ```
@@ -65,7 +66,7 @@ Waybar sketch:
 - Matching by event title keywords, because iCal has no colors.
 - Which blocks lock (list above), and ignoring the Work calendar.
 - Override friction: a 5 minute wait plus typing a short reason, logged to a file for the Friday review, lasting at most 30 minutes or until the block ends. He has not chosen this yet.
-- Manual off is blocked during a calendar lock; `systemctl stop` is the emergency exit.
+- Manual off is blocked during a calendar lock.
 - The CLI socket allows only `status`, `override youtube` and `on`, so no password-free command can weaken a hard-lock.
 
 ## Success
