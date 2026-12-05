@@ -223,6 +223,7 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             assert reply["ok"] and not reply["locked"]
             assert reply["calendar"] == "cached"
             assert reply["until"] == "2026-11-29T18:00:00+00:00"
+            assert reply["blocked_hosts"] == []
 
             clock[0] += timedelta(seconds=3)
             await eventually(lambda: "youtube.com" in hosts.read_text())
@@ -230,6 +231,9 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             assert (await send({"command": "status"}))["errors"] == ["apps"]
             await eventually(lambda: worker.sweeps >= 2)
             assert (await send({"command": "status"}))["errors"] == []
+            assert {"youtube.com", "twitch.tv"} <= set(
+                (await send({"command": "status"}))["blocked_hosts"]
+            )
 
             sent = {"command": "override", "category": "youtube", "reason": "Tutorial"}
             assert (await send(sent))["ok"]
@@ -238,6 +242,8 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             clock[0] += timedelta(seconds=1)
             await eventually(lambda: "youtube.com" not in hosts.read_text())
             assert "twitch.tv" in hosts.read_text()
+            blocked = (await send({"command": "status"}))["blocked_hosts"]
+            assert "youtube.com" not in blocked and "twitch.tv" in blocked
 
             clock[0] += timedelta(seconds=1)
             await eventually(lambda: "youtube.com" in hosts.read_text())

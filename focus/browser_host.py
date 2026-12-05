@@ -10,25 +10,30 @@ from pathlib import Path
 from .ipc import DEFAULT_SOCKET, request
 
 
-def browser_state(path: Path) -> str:
+def blocked_hosts(path: Path) -> list[str] | None:
+    """The sites focusd blocks right now, or None if its status is unknown."""
     try:
         reply = request(path, {"command": "status"})
     except (OSError, ValueError, RecursionError):
-        return "unavailable"
-    locked = reply.get("locked")
-    youtube_open = reply.get("youtube_open")
-    if not reply["ok"] or type(locked) is not bool or type(youtube_open) is not bool:
-        return "unavailable"
-    return "blocked" if locked and not youtube_open else "allowed"
+        return None
+    hosts = reply.get("blocked_hosts")
+    if (
+        not reply["ok"]
+        or not isinstance(hosts, list)
+        or not all(isinstance(host, str) for host in hosts)
+    ):
+        return None
+    return hosts
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
-    args = parser.parse_args()
+    # The browser passes the manifest path and the add-on ID as arguments.
+    args, _ = parser.parse_known_args()
     try:
         while True:
-            message = json.dumps({"state": browser_state(args.socket)}).encode()
+            message = json.dumps({"blocked": blocked_hosts(args.socket)}).encode()
             sys.stdout.buffer.write(struct.pack("=I", len(message)) + message)
             sys.stdout.buffer.flush()
             # The extension subscribes by opening the port. It sends no commands.

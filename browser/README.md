@@ -1,9 +1,13 @@
 # Focus in Zen
 
-The companion replaces top-level YouTube pages in Zen when `focusd` blocks
-YouTube. Install the same add-on in Main and Focus. Both use one native
-messaging registration under your desktop account. When the override starts
-or the lock ends, click **Reopen YouTube** on any tab you want back.
+The companion shows a block page in Zen for every site `focusd` blocks right
+now: all the categories in the config, minus YouTube while an override is
+open. A listed host also covers its subdomains. Tabs that were already open
+when the lock started are replaced too, which the hosts file alone cannot do.
+It adds no blocking of its own. Install the same add-on in Main and Focus.
+Both use one native messaging registration under your desktop account. When
+the override starts or the lock ends, click **Reopen page** on any tab you
+want back.
 
 ## Register the helper
 
@@ -24,7 +28,7 @@ manifest = Path.home() / ".mozilla/native-messaging-hosts/focus_browser.json"
 manifest.parent.mkdir(parents=True, exist_ok=True)
 manifest.write_text(json.dumps({
     "name": "focus_browser",
-    "description": "Read focusd's YouTube status",
+    "description": "Read the sites focusd blocks",
     "path": str(helper),
     "type": "stdio",
     "allowed_extensions": ["focus-youtube@focus.local"],
@@ -33,7 +37,10 @@ PY
 ```
 
 The browser starts the helper as your login user. It queries
-`/run/focus/focus.sock` and no calendar data is sent to the add-on.
+`/run/focus/focus.sock` and forwards only the `blocked_hosts` list from the
+status reply. No calendar data is sent to the add-on. The helper needs a
+`focusd` that includes `blocked_hosts`; with an older daemon the add-on
+reports focus status as unavailable and blocks nothing.
 For testing, point the native manifest at an executable wrapper that runs
 `focus-browser-host --socket /absolute/path/to/test/runtime/focus.sock`.
 
@@ -42,11 +49,13 @@ For testing, point the native manifest at an executable wrapper that runs
 1. In each Zen profile, open `about:debugging#/runtime/this-firefox`, select
    **Load Temporary Add-on**, and choose `browser/zen/manifest.json`.
 2. In a development run with a temporary hosts file, start a test lock
-   using the development socket. Check an already-playing YouTube tab in
-   each profile, a new navigation, and the pending and active override.
+   using the development socket. In each profile check an already-playing
+   YouTube tab, an open tab on another blocked site, a new navigation, a
+   nytimes.com tab (never blocked), and the pending and active override.
 3. Build a package with `web-ext build --source-dir browser/zen`. Submit
    the reviewed package for unlisted signing using Mozilla's Add-on
-   Developer Hub. Use **Install Add-on From File** in `about:addons` in
+   Developer Hub. Bump `version` in `manifest.json` for each submission.
+   Keep the add-on ID: the native manifest allows only that ID. Use **Install Add-on From File** in `about:addons` in
    each profile to install the signed XPI. Restart Zen and test again.
 
 Temporary add-ons are removed on browser restart. To remove the companion,

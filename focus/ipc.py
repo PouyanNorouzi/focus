@@ -7,7 +7,7 @@ from pathlib import Path
 
 DEFAULT_SOCKET = Path("/run/focus/focus.sock")
 REQUEST_LIMIT = 4096
-RESPONSE_LIMIT = 8192
+RESPONSE_LIMIT = 65536
 SERVER_TIMEOUT = 2
 CLIENT_TIMEOUT = 3
 

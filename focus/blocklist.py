@@ -93,3 +93,18 @@ def hosts_for(
             continue
         hosts.extend(entries)
     return validate_hosts(hosts)
+
+
+def site_roots(hosts: Sequence[str]) -> list[str]:
+    """Drop hosts that are subdomains of another listed host.
+
+    The browser companion matches a listed host and all its subdomains, so
+    `www.youtube.com` adds nothing once `youtube.com` is listed. This keeps
+    the status reply small.
+    """
+    listed = set(hosts)
+    return [
+        host
+        for host in hosts
+        if not any(host.endswith("." + other) for other in listed)
+    ]

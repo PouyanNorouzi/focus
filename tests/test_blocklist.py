@@ -6,6 +6,7 @@ from focus.blocklist import (
     BLOCKED_HOSTS,
     BlocklistError,
     hosts_for,
+    site_roots,
     validate_hosts,
 )
 
@@ -134,3 +135,19 @@ def test_validate_error_names_the_normalized_host():
     with pytest.raises(BlocklistError) as info:
         validate_hosts(["Bad Host.com"])
     assert "bad host.com" in str(info.value)
+
+
+def test_site_roots_drops_covered_subdomains():
+    assert site_roots(
+        ["youtube.com", "www.youtube.com", "i.ytimg.com", "x.com", "www.x.com.evil"]
+    ) == ["youtube.com", "i.ytimg.com", "x.com", "www.x.com.evil"]
+
+
+def test_site_roots_of_full_list_still_covers_every_host():
+    hosts = hosts_for(True)
+    roots = site_roots(hosts)
+    assert len(roots) < len(hosts)
+    assert all(
+        any(host == root or host.endswith("." + root) for root in roots)
+        for host in hosts
+    )

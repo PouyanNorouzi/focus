@@ -76,8 +76,8 @@ and pass the temporary socket before the `status` subcommand:
 
 ## Zen Browser
 
-The optional companion replaces open YouTube pages during a lock in the Main
-and Focus profiles. See the [Zen setup and testing guide](browser/README.md).
+The optional companion shows a block page in the Main and Focus profiles for
+every site the hosts file blocks right now, including tabs already open. See the [Zen setup and testing guide](browser/README.md).
 
 ## Calendar diagnostic
 

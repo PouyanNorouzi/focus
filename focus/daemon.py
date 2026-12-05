@@ -17,7 +17,7 @@ from pathlib import Path
 from . import fetch, ipc
 from .app_worker import AppWorker
 from .bedtime import display_phase
-from .blocklist import hosts_for
+from .blocklist import hosts_for, site_roots
 from .calendar_feed import load_cached_calendar, refresh_calendar
 from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
 from .hosts import HostsError, apply
@@ -166,6 +166,9 @@ class FocusDaemon:
         state = self.policy.status(now)
         starts, expires = self.policy.override_window(now, elapsed)
         title = "".join(c for c in (state.title or "") if c.isprintable())[:200]
+        youtube_open = (
+            self.policy.youtube_open(now, elapsed) and "hosts" not in self.errors
+        )
         return {
             "ok": True,
             "locked": state.locked,
@@ -184,8 +187,12 @@ class FocusDaemon:
             ),
             "youtube_starts": _iso(starts),
             "youtube_until": _iso(expires),
-            "youtube_open": self.policy.youtube_open(now, elapsed)
-            and "hosts" not in self.errors,
+            "youtube_open": youtube_open,
+            # Read-only: lets the Zen companion show its block page for the
+            # same sites the hosts file blocks right now.
+            "blocked_hosts": site_roots(
+                hosts_for(state.locked, youtube_open, categories=self.config.categories)
+            ),
             "errors": sorted(self.errors),
         }
 
