@@ -63,10 +63,12 @@ Waybar sketch:
 
 ### Optional Hyprland bedtime lighting
 
-The main calendar also drives display lighting. Timed events matching
-`calendar.sleep_titles` start wind-down 30 minutes before bedtime and end
-night lighting at wake-up. The authorized `status` response exposes the
-display phase derived from the same live or cached calendar.
+The main calendar also drives display lighting. The `Wind-down` event starts
+the first preset, its end starts the bedtime preset, and the next timed
+`Wake up` event restores daytime lighting. The bedtime preset requires a
+wake event within 16 hours of the wind-down end. Titles match case-insensitively
+and can include notes after a comma or colon. The authorized `status` response
+exposes the display phase derived from the same live or cached calendar.
 
 A separate desktop user service applies Hyprsunset color temperature and
 optionally dims configured monitors through DDC/CI. It records and restores

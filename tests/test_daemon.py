@@ -83,9 +83,25 @@ async def eventually(predicate):
 def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
     runtime, state, hosts, config_path = paths
     start = CALENDAR_START.replace(hour=23, minute=59)
-    text = calendar(start).replace("SUMMARY:Project", "SUMMARY:sLeEp")
+    wake = start + timedelta(hours=8)
+    text = calendar(start).replace("SUMMARY:Project", "SUMMARY:wInD-DoWn, bed soon")
+    text = text.replace(
+        "END:VCALENDAR",
+        "\r\n".join(
+            [
+                "BEGIN:VEVENT",
+                "UID:morning",
+                f"DTSTART:{wake:%Y%m%dT%H%M%SZ}",
+                "DURATION:PT30M",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "SUMMARY:Wake up: water",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        ),
+    )
     (state / "calendar.ics").write_text(text)
-    clock = [start - timedelta(minutes=30)]
+    clock = [start - timedelta(seconds=1)]
     commands = []
 
     async def unavailable(*_):
@@ -114,10 +130,11 @@ def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
         try:
             await eventually(service.socket.exists)
             for now, color, gamma in (
-                (clock[0], ("temperature", "3000"), "80"),
-                (start, ("temperature", "2500"), "40"),
-                (start + timedelta(minutes=2), ("identity",), "100"),
-                (start + timedelta(days=1), ("temperature", "2500"), "40"),
+                (clock[0], ("identity",), "100"),
+                (start, ("temperature", "3000"), "80"),
+                (start + timedelta(minutes=2), ("temperature", "2500"), "40"),
+                (wake, ("identity",), "100"),
+                (start + timedelta(days=1), ("temperature", "3000"), "80"),
             ):
                 clock[0] = now
                 phase = await asyncio.to_thread(display.read_phase, service.socket)

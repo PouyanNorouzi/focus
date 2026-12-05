@@ -97,10 +97,10 @@ calendar stays out. Never commit the URL or the cache.
 
 ## Bedtime lighting
 
-The optional Hyprland companion follows timed `Sleep` and `Bedtime` blocks
-on the main calendar. It warms and dims the displays 30 minutes before bedtime,
-warms and dims them further at bedtime, and restores daytime lighting at wake-up.
-Set `calendar.sleep_titles` for custom event names. See the
+The optional Hyprland companion warms and dims the displays when a timed
+`Wind-down` event starts, switches to its bedtime preset when the event ends,
+and restores daytime lighting when the next `Wake up` event starts.
+Set `calendar.wind_down_titles` and `calendar.wake_titles` for custom event names. See the
 [bedtime lighting setup](docs/install.md#bedtime-lighting).
 
 ## Tests

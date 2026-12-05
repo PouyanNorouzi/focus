@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from focus import display
-from focus.bedtime import DEFAULT_SLEEP_TITLES, display_phase
+from focus.bedtime import display_phase
 from focus.calendar import Event
 from focus.calendar_feed import expand
 
@@ -14,23 +14,30 @@ VERSION:2.0
 BEGIN:VEVENT
 UID:night
 DTSTART;TZID=America/Vancouver:20261031T230000
-DTEND;TZID=America/Vancouver:20261101T073000
+DTEND;TZID=America/Vancouver:20261031T234500
 RRULE:FREQ=DAILY;COUNT=3
 EXDATE;TZID=America/Vancouver:20261102T230000
-SUMMARY:Sleep
+SUMMARY:Wind-down, bed by 11:45
 END:VEVENT
 BEGIN:VEVENT
 UID:night
 RECURRENCE-ID;TZID=America/Vancouver:20261101T230000
 DTSTART;TZID=America/Vancouver:20261101T220000
-DTEND;TZID=America/Vancouver:20261102T070000
-SUMMARY:Bedtime
+DTEND;TZID=America/Vancouver:20261101T224500
+SUMMARY:Wind-down
+END:VEVENT
+BEGIN:VEVENT
+UID:morning
+DTSTART;TZID=America/Vancouver:20261101T073000
+DURATION:PT30M
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Wake up and get out of bed: water
 END:VEVENT
 BEGIN:VEVENT
 UID:all-day
 DTSTART;VALUE=DATE:20261102
 DTEND;VALUE=DATE:20261104
-SUMMARY:Sleep
+SUMMARY:Wind-down
 END:VEVENT
 END:VCALENDAR
 """
@@ -39,14 +46,14 @@ END:VCALENDAR
 
     def phase(d, hour, minute=0):
         now = datetime(2026, 11, d, hour, minute, tzinfo=ZoneInfo("America/Vancouver"))
-        return display_phase(events, now, DEFAULT_SLEEP_TITLES)
+        return display_phase(events, now)
 
     assert phase(1, 1, 30) == "bedtime"
     assert phase(1, 7, 30) == "day"
-    assert phase(1, 21, 29) == "day"
-    assert phase(1, 21, 30) == "wind_down"
-    assert phase(1, 22) == "bedtime"
-    assert phase(2, 7) == "day"
+    assert phase(1, 21, 59) == "day"
+    assert phase(1, 22) == "wind_down"
+    assert phase(1, 22, 45) == "bedtime"
+    assert phase(2, 7, 30) == "day"
     assert phase(2, 23) == "day"
 
 
@@ -102,11 +109,14 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     ]
 
 
-def test_bedtime_wins_over_an_overlapping_wind_down():
-    now = datetime(2026, 12, 4, 23, tzinfo=UTC)
-    early = Event(now - timedelta(hours=1), now + timedelta(hours=7), "Night")
-    later = Event(now + timedelta(minutes=10), now + timedelta(hours=8), " Night ")
-    unrelated = Event(early.start, early.end, "Night shift")
-    assert display_phase([unrelated], now, ("Night",)) == "day"
-    assert display_phase([later], now, ("Night",)) == "wind_down"
-    assert display_phase([later, early], now, ("Night",)) == "bedtime"
+def test_wind_down_without_matching_wake_returns_to_day():
+    start = datetime(2026, 12, 4, 23, tzinfo=UTC)
+    end = start + timedelta(minutes=45)
+    wind_down = Event(start, end, "Evening")
+    distant = Event(
+        end + timedelta(days=1), end + timedelta(days=1, hours=1), "Wake up"
+    )
+    lookalike = Event(start, end, "Evening plans")
+    assert display_phase([lookalike], start, ("Evening",)) == "day"
+    assert display_phase([wind_down], start, ("Evening",)) == "wind_down"
+    assert display_phase([wind_down, distant], end, ("Evening",)) == "day"

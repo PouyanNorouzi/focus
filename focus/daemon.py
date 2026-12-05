@@ -175,7 +175,12 @@ class FocusDaemon:
             "display_phase": (
                 None
                 if self.calendar_source == "unavailable"
-                else display_phase(self.policy.events, now, self.config.sleep_titles)
+                else display_phase(
+                    self.policy.events,
+                    now,
+                    self.config.wind_down_titles,
+                    self.config.wake_titles,
+                )
             ),
             "youtube_starts": _iso(starts),
             "youtube_until": _iso(expires),
