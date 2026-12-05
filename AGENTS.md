@@ -28,10 +28,10 @@
 
 ## Codex development workflow
 - Before editing repository files, use a linked Git worktree on a dedicated `codex/<task-slug>` branch. Give each independent task its own branch and worktree. Reuse them for follow-up work on that task. Read-only tasks can use the current checkout.
-- Base independent tasks on the local `origin/main` ref. When the task depends on an existing branch or pull request, use its committed tip. Prefer a Codex-managed worktree and attach the task branch if it starts detached. If managed worktrees are unavailable, use `git worktree add` under `../focus-worktrees/` with the required permissions.
+- Base independent tasks on local `main` so they inherit workflow updates merged there. When the task depends on an existing branch or pull request, use its committed tip. Prefer a Codex-managed worktree and attach the task branch if it starts detached. If managed worktrees are unavailable, use `git worktree add` under `../focus-worktrees/` with the required permissions.
 - Verify the linked worktree path and task branch before editing and again before committing. If you cannot set up isolation, stop before editing and report the blocker.
 - After verifying a completed task, stage only its changes, run `git diff --cached --check`, and review the staged diff for unrelated edits and secrets. Create one local commit before reporting back. If the task has no changes, skip the commit. If verification fails or the task changes cannot be safely separated from existing edits, leave the work in place and report the blocker.
-- Report the branch, worktree path, and commit hash. Pushes and merges require an explicit request.
+- Report the branch, worktree path, and commit hash. Remind the user to merge the task branch into `main` after review if the commit is still pending integration. Pushes and merges require an explicit request.
 
 ## How to work
 - Do one milestone at a time and stop for review after each:
