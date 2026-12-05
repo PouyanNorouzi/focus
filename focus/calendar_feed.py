@@ -42,7 +42,13 @@ def _fetch_snapshot(source: str, now: datetime, *, cached: bool = False) -> dict
     return {
         "text": None if cached else text,
         "events": [
-            [event.start.isoformat(), event.end.isoformat(), event.summary, event.uid]
+            [
+                event.start.isoformat(),
+                event.end.isoformat(),
+                event.summary,
+                event.uid,
+                event.all_day,
+            ]
             for event in events
         ],
     }
@@ -76,9 +82,13 @@ async def _read_snapshot(
             return None
         return snapshot["text"], [
             Event(
-                datetime.fromisoformat(start), datetime.fromisoformat(end), title, uid
+                datetime.fromisoformat(start),
+                datetime.fromisoformat(end),
+                title,
+                uid,
+                all_day,
             )
-            for start, end, title, uid in snapshot["events"]
+            for start, end, title, uid, all_day in snapshot["events"]
         ]
     except (OSError, ValueError, KeyError, TypeError):
         return None

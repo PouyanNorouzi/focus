@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from focus import calendar_feed, daemon, fetch, recovery, service_paths
+from focus import calendar_feed, daemon, display, fetch, recovery, service_paths
 from focus.__main__ import main as cli_main
 from focus.config import ConfigError, load_config
 from focus.hosts import apply, read_block
@@ -78,6 +78,77 @@ async def eventually(predicate):
     async with asyncio.timeout(4):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
+    runtime, state, hosts, config_path = paths
+    start = CALENDAR_START.replace(hour=23, minute=59)
+    wake = start + timedelta(hours=8)
+    text = calendar(start).replace("SUMMARY:Project", "SUMMARY:wInD-DoWn, bed soon")
+    text = text.replace(
+        "END:VCALENDAR",
+        "\r\n".join(
+            [
+                "BEGIN:VEVENT",
+                "UID:morning",
+                f"DTSTART:{wake:%Y%m%dT%H%M%SZ}",
+                "DURATION:PT30M",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "SUMMARY:Wake up: water",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        ),
+    )
+    (state / "calendar.ics").write_text(text)
+    clock = [start - timedelta(seconds=1)]
+    commands = []
+
+    async def unavailable(*_):
+        return None
+
+    def command(*args):
+        commands.append(args)
+        return "ok"
+
+    monkeypatch.setattr(daemon, "refresh_calendar", unavailable)
+    monkeypatch.setattr(display, "command", command)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+            now=lambda: clock[0],
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(service.run(stop))
+        controller = display.DisplayController((), {}, state / "brightness.json")
+        try:
+            await eventually(service.socket.exists)
+            for now, color, gamma in (
+                (clock[0], ("identity",), "100"),
+                (start, ("temperature", "3000"), "80"),
+                (start + timedelta(minutes=2), ("temperature", "2500"), "40"),
+                (wake, ("identity",), "100"),
+                (start + timedelta(days=1), ("temperature", "3000"), "80"),
+            ):
+                clock[0] = now
+                phase = await asyncio.to_thread(display.read_phase, service.socket)
+                controller.apply(phase)
+                assert commands[-2:] == [
+                    ("hyprctl", "hyprsunset", *color),
+                    ("hyprctl", "hyprsunset", "gamma", gamma),
+                ]
+                assert hosts.read_text() == ORIGINAL
+        finally:
+            stop.set()
+            await task
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("locked", [False, True])
@@ -191,9 +262,10 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             assert exit_code == 0
             output = capsys.readouterr()
             status = json.loads(output.out)
-            assert status.keys() == {"text", "class", "tooltip"}
+            assert status.keys() == {"text", "alt", "class", "tooltip"}
+            assert status["alt"] == "locked"
             assert status["class"] == "locked"
-            assert status["text"].startswith("🔒 Project until ")
+            assert status["text"].startswith("Project until ")
             assert "YouTube open" not in status["text"]
             assert "cached calendar" in status["tooltip"]
             assert not output.err

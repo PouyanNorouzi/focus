@@ -1,0 +1,14 @@
+[Unit]
+Description=Follow calendar bedtime in Hyprsunset and monitor brightness
+PartOf=graphical-session.target
+Wants=hyprsunset.service
+After=hyprsunset.service
+ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
+
+[Service]
+ExecStart=/opt/focus/venv/bin/python -I -m focus.display
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical-session.target

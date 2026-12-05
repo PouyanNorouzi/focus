@@ -12,6 +12,7 @@ from .ipc import DEFAULT_SOCKET, request
 
 WAYBAR_UNAVAILABLE = {
     "text": "Focus unavailable",
+    "alt": "unavailable",
     "class": "unavailable",
     "tooltip": "Could not get status from focusd",
 }
@@ -74,20 +75,22 @@ def _format_waybar(reply: dict) -> dict[str, str]:
             )
 
     if locked:
-        text = f"🔒 {title or 'Locked'}"
+        text = title or "Locked"
         if "until" in times:
             text += f" until {times['until']}"
     else:
-        text = f"🔓 {title or 'Open'}"
+        text = title or "Open"
         if "until" in times:
             text += f", locks {times['until']}"
     if youtube_open:
         text += f" (YouTube open until {times['youtube_until']})"
     if errors:
         text += " · degraded"
+    state = "locked" if locked else "open"
     return {
         "text": text,
-        "class": "locked" if locked else "open",
+        "alt": state,
+        "class": state,
         "tooltip": _format_status(reply, twelve_hour=True),
     }
 

@@ -25,6 +25,7 @@ class Event:
     end: datetime
     summary: str
     uid: str | None = None
+    all_day: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,9 +145,14 @@ def parse_events(
         if start is None or end is None or end <= start:
             continue
         uid = component.get("UID")
+        start_value = component.decoded("DTSTART")
         events.append(
             Event(
-                start, end, str(component.get("SUMMARY", "")), str(uid) if uid else None
+                start,
+                end,
+                str(component.get("SUMMARY", "")),
+                str(uid) if uid else None,
+                not isinstance(start_value, datetime),
             )
         )
 

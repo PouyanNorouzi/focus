@@ -3,7 +3,12 @@
     "exec": "/usr/local/bin/focus status --json",
     "return-type": "json",
     "interval": 15,
-    "format": "{text}",
+    "format": "{icon}{text}",
+    "format-icons": {
+      "locked": "🔒 ",
+      "open": "🔓 ",
+      "unavailable": ""
+    },
     "tooltip": true,
     "escape": true
   }

@@ -12,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from .bedtime import DEFAULT_WAKE_TITLES, DEFAULT_WIND_DOWN_TITLES
 from .blocklist import (
     BLOCKED_HOSTS,
     OVERRIDABLE_CATEGORY,
@@ -34,6 +35,8 @@ class Config:
     youtube_wait_seconds: int
     youtube_duration_seconds: int
     desktop_user: str | None = None
+    wind_down_titles: tuple[str, ...] = DEFAULT_WIND_DOWN_TITLES
+    wake_titles: tuple[str, ...] = DEFAULT_WAKE_TITLES
 
 
 def _read_config(path: Path, development: bool) -> dict:
@@ -156,7 +159,17 @@ def load_config(
     )
 
     calendar = _table(data, "calendar", "calendar")
-    _check_keys(calendar, "calendar", ("url", "lock_keywords", "poll_interval_seconds"))
+    _check_keys(
+        calendar,
+        "calendar",
+        (
+            "url",
+            "lock_keywords",
+            "poll_interval_seconds",
+            "wind_down_titles",
+            "wake_titles",
+        ),
+    )
     hosts = _table(data, "hosts", "hosts")
     _check_keys(hosts, "hosts", ("path",))
     override = _table(data, "override", "override")
@@ -183,4 +196,12 @@ def load_config(
             youtube, "duration_seconds", "override.youtube", 1800
         ),
         desktop_user=_desktop_user(apps),
+        wind_down_titles=_strings(
+            calendar.get("wind_down_titles", list(DEFAULT_WIND_DOWN_TITLES)),
+            "calendar.wind_down_titles",
+        ),
+        wake_titles=_strings(
+            calendar.get("wake_titles", list(DEFAULT_WAKE_TITLES)),
+            "calendar.wake_titles",
+        ),
     )

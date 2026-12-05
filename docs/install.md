@@ -118,6 +118,68 @@ sudo systemctl start focusd.service
   if the original file ends with a newline. The writer adds a final newline to
   a file that lacks one.
 
+## Optional stop guard
+
+The [stop guard drop-in](../deploy/focusd.service.d/60-stop-guard.conf) applies
+only to `focusd.service`. It refuses a direct stop or restart even under sudo.
+It also restarts the daemon after an unexpected clean exit, subject to the
+unit's existing restart delay and rate limit. Normal shutdown still stops
+the service and runs its cleanup.
+
+For the first installation, review the drop-in and get explicit approval for
+sudo and systemd changes. From the repository root, install it and confirm
+the effective settings:
+
+```sh
+sudo install -D -o root -g root -m 0644 deploy/focusd.service.d/60-stop-guard.conf \
+  /etc/systemd/system/focusd.service.d/60-stop-guard.conf
+sudo systemctl daemon-reload
+systemctl show focusd.service -p RefuseManualStop -p Restart
+```
+
+Expect `RefuseManualStop=yes` and `Restart=always`.
+
+### Emergency stop and maintenance
+
+Suspend the guard and stop the service:
+
+```sh
+sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf \
+  /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled
+sudo systemctl daemon-reload
+sudo systemctl stop focusd.service
+```
+
+After maintenance, restore the guard and start the service:
+
+```sh
+sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled \
+  /etc/systemd/system/focusd.service.d/60-stop-guard.conf
+sudo systemctl daemon-reload
+sudo systemctl start focusd.service
+```
+
+### Verify against the hosts copy
+
+With the staging paths active, start the service with a fresh cached Project
+block and the guard enabled.
+
+- Run `sudo systemctl stop focusd.service` and
+  `sudo systemctl restart focusd.service`. Both should report refusal. Verify
+  the unit remains active and the managed entries stay in the hosts copy.
+- Run `sudo systemctl kill --kill-whom=main --signal=SIGTERM focusd.service`.
+  Verify in the journal that the daemon exits and restarts after the configured
+  delay, then check that it reapplies the cached lock to the hosts copy.
+- Follow the emergency stop above. Verify the unit stays inactive beyond the
+  restart delay and the managed entries clear from the copy. Restore the
+  guard and start the service while the cached block is active. Verify the
+  managed entries return.
+- For an approved reboot test, use a cached block long enough to span the
+  reboot. With the staging settings and guard still active, enable the
+  service for boot and reboot. Confirm the unit stopped cleanly in the
+  previous boot's journal and reapplies the lock after boot. Suspend the
+  guard and stop the unit before switching out of staging.
+
 ## Switch to real enforcement
 
 Get explicit approval to write to `/etc/hosts` before this step. Keep the
@@ -135,23 +197,29 @@ staging drop-in, run `sudo systemctl daemon-reload`, and start the service.
 Use a real calendar lock to check that Zen blocks the expected domains on
 reload, Steam and Lutris close, and Waybar reports the transition. Check that
 the managed block clears at the end. Test the emergency stop during a lock
-with `sudo systemctl stop focusd.service`. Then run
+with `sudo systemctl stop focusd.service`. If you staged the optional guard,
+restore it after this test. Then run
 `sudo systemctl enable --now focusd.service` and verify the service, CLI, and
 hosts state after an approved reboot.
 
 ## Arch Python upgrades
 
-Stop and disable the service before upgrading the system Python to a new minor
-version. After the upgrade, rebuild the wheelhouse with the new interpreter,
-replace the root-owned virtual environment using the installation steps above,
-and verify `pip check` and both isolated module entry points. Re-enable and
-start the service after those checks pass. Keep `/opt/focus/recovery.whl` in sync
-with the installed package on upgrades. Post-stop cleanup uses that wheel and
-the system Python, so it can run when the virtual environment is broken.
+If the stop guard is enabled, use the
+[maintenance procedure](#emergency-stop-and-maintenance) to suspend it and stop
+the service. Stop and disable the service before upgrading the system Python
+to a new minor version. After the upgrade, rebuild the wheelhouse with the new
+interpreter, replace the root-owned virtual environment using the installation
+steps above, and verify `pip check` and both isolated module entry points.
+Re-enable and start the service after those checks pass, restoring the guard
+if you suspended it. Keep `/opt/focus/recovery.whl` in sync with the installed
+package on upgrades. Post-stop cleanup uses that wheel and the system Python,
+so it can run when the virtual environment is broken.
 
 ## Stop or roll back
 
-Run `sudo systemctl disable --now focusd.service` before removing the unit or
+If the stop guard is enabled, follow the
+[emergency stop procedure](#emergency-stop-and-maintenance) first. Run
+`sudo systemctl disable --now focusd.service` before removing the unit or
 installed Python files. Use `sudo journalctl -u focusd.service -b` to diagnose
 startup or cleanup failures. If a managed block remains, review the error and
 use `sudoedit /etc/hosts` to remove only the lines from the begin marker through
@@ -159,3 +227,49 @@ the end marker. For malformed markers, compare with the private backup to
 identify the owned lines before editing. Keep the service stopped while
 editing hosts by hand, and preserve other changes made since the backup.
 Keep private config, state, and backups outside the repository.
+
+## Bedtime lighting
+
+Review the root-facing calendar, calendar worker, config, and status changes
+before updating the deployed Focus package. The desktop companion runs from
+that package as the Hyprland session user. The new status field is
+`display_phase` and can be `day`, `wind_down`, `bedtime`, or null while the
+daemon has no calendar data.
+
+For physical brightness, run `ddcutil detect --brief` in the desktop session.
+Use the reported manufacturer, full model name, and serial for each supported
+display in `~/.config/focus/display.toml`. Start from
+[the display config example](../deploy/display.example.toml). To confirm
+access, use `ddcutil --sn YOUR_SERIAL --brief getvcp 10`. Without a configured
+monitor the companion uses Hyprsunset gamma for dimming. With mixed DDC/CI
+availability, gamma stays neutral while any monitor is controlled in hardware.
+
+After review and approval to activate the integration:
+
+1. Deploy the updated Focus package using the update steps above.
+2. Back up `~/.config/hypr/hyprsunset.conf`. Replace its fixed-hour profiles
+   with a single neutral profile so they don't override the calendar.
+
+   ```ini
+   max-gamma = 150
+   profile {
+       time = 00:00
+       identity = true
+       gamma = 1.0
+   }
+   ```
+
+3. Copy [the user unit](../deploy/focus-display.service) to
+   `~/.config/systemd/user/focus-display.service`, run
+   `systemctl --user daemon-reload`, and restart Hyprsunset with
+   `systemctl --user restart hyprsunset.service`. Enable and start the companion
+   with `systemctl --user enable --now focus-display.service`.
+4. Check `journalctl --user -u focus-display.service` during the first transition.
+   The service checks calendar status about every 15 seconds.
+
+To roll back, run `systemctl --user disable --now focus-display.service` with
+the configured monitors awake so it can restore their brightness. If a monitor
+is disconnected, reconnect it and let the companion reconcile during daytime
+before removing its configuration. Saved brightness is kept in
+`${XDG_STATE_HOME:-$HOME/.local/state}/focus/brightness.json` until restored.
+Restore the backed-up Hyprsunset config and restart Hyprsunset.

@@ -41,25 +41,25 @@ def status_reply(monkeypatch):
     [
         (
             {},
-            "🔒 Project <notes> & café until 5:30 PM",
+            "Project <notes> & café until 5:30 PM",
             "locked",
             "locked until 2026-11-29 5:30 PM (Project <notes> & café)",
         ),
         (
             {"locked": False, "title": "Flex", "until": "2026-11-30T08:15:00+00:00"},
-            "🔓 Flex, locks 2026-11-30 12:15 AM",
+            "Flex, locks 2026-11-30 12:15 AM",
             "open",
             "open until 2026-11-30 12:15 AM (Flex)",
         ),
         (
             {"locked": False, "title": None, "until": None, "calendar": "unavailable"},
-            "🔓 Open",
+            "Open",
             "open",
             "no calendar data",
         ),
         (
             {"title": None, "youtube_starts": "2026-11-29T16:05:00-08:00"},
-            "🔒 Locked until 5:30 PM",
+            "Locked until 5:30 PM",
             "locked",
             "YouTube opens at 2026-11-29 4:05:00 PM",
         ),
@@ -69,7 +69,7 @@ def status_reply(monkeypatch):
                 "youtube_open": True,
                 "youtube_until": "2026-11-29T16:50:00-08:00",
             },
-            "🔒 Project until 5:30 PM (YouTube open until 4:50 PM)",
+            "Project until 5:30 PM (YouTube open until 4:50 PM)",
             "locked",
             "YouTube open until 2026-11-29 4:50:00 PM",
         ),
@@ -80,7 +80,7 @@ def status_reply(monkeypatch):
                 "calendar": "cached",
                 "youtube_starts": "2026-11-29T16:00:00-08:00",
             },
-            "🔒 Project until 5:30 PM · degraded",
+            "Project until 5:30 PM · degraded",
             "locked",
             (
                 "(cached calendar) | YouTube override awaiting hosts reconciliation"
@@ -103,9 +103,10 @@ def test_waybar_status(
     assert not output.err
     (line,) = output.out.splitlines()
     reply = json.loads(line)
-    assert reply.keys() == {"text", "class", "tooltip"}
+    assert reply.keys() == {"text", "alt", "class", "tooltip"}
     assert reply["text"] == text
     assert reply["class"] == css_class
+    assert reply["alt"] == css_class
     assert tooltip_content in reply["tooltip"]
 
 
@@ -138,6 +139,7 @@ def test_waybar_status_unavailable(monkeypatch, capsys, status_reply, failure):
     (line,) = output.out.splitlines()
     assert json.loads(line) == {
         "text": "Focus unavailable",
+        "alt": "unavailable",
         "class": "unavailable",
         "tooltip": "Could not get status from focusd",
     }

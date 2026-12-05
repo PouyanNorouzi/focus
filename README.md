@@ -74,6 +74,11 @@ and pass the temporary socket before the `status` subcommand:
 /absolute/path/to/focus/.venv/bin/focus --socket /absolute/path/to/run/focus.sock status --json
 ```
 
+## Zen Browser
+
+The optional companion replaces open YouTube pages during a lock in the Main
+and Focus profiles. See the [Zen setup and testing guide](browser/README.md).
+
 ## Calendar diagnostic
 
 For the standalone calendar diagnostic, source a gitignored environment file
@@ -89,6 +94,14 @@ The diagnostic cache defaults to `~/.cache/focus/calendar.ics`. Set
 
 Use the **main** calendar's private iCal URL, not a combined feed, so the Work
 calendar stays out. Never commit the URL or the cache.
+
+## Bedtime lighting
+
+The optional Hyprland companion warms and dims the displays when a timed
+`Wind-down` event starts, switches to its bedtime preset when the event ends,
+and restores daytime lighting when the next `Wake up` event starts.
+Set `calendar.wind_down_titles` and `calendar.wake_titles` for custom event names. See the
+[bedtime lighting setup](docs/install.md#bedtime-lighting).
 
 ## Tests
 
