@@ -95,6 +95,14 @@ The diagnostic cache defaults to `~/.cache/focus/calendar.ics`. Set
 Use the **main** calendar's private iCal URL, not a combined feed, so the Work
 calendar stays out. Never commit the URL or the cache.
 
+## Bedtime lighting
+
+The optional Hyprland companion follows timed `Sleep` and `Bedtime` blocks
+on the main calendar. It warms and dims the displays 30 minutes before bedtime,
+warms and dims them further at bedtime, and restores daytime lighting at wake-up.
+Set `calendar.sleep_titles` for custom event names. See the
+[bedtime lighting setup](docs/install.md#bedtime-lighting).
+
 ## Tests
 
 ```bash

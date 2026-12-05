@@ -227,3 +227,49 @@ the end marker. For malformed markers, compare with the private backup to
 identify the owned lines before editing. Keep the service stopped while
 editing hosts by hand, and preserve other changes made since the backup.
 Keep private config, state, and backups outside the repository.
+
+## Bedtime lighting
+
+Review the root-facing calendar, calendar worker, config, and status changes
+before updating the deployed Focus package. The desktop companion runs from
+that package as the Hyprland session user. The new status field is
+`display_phase` and can be `day`, `wind_down`, `bedtime`, or null while the
+daemon has no calendar data.
+
+For physical brightness, run `ddcutil detect --brief` in the desktop session.
+Use the reported manufacturer, full model name, and serial for each supported
+display in `~/.config/focus/display.toml`. Start from
+[the display config example](../deploy/display.example.toml). To confirm
+access, use `ddcutil --sn YOUR_SERIAL --brief getvcp 10`. Without a configured
+monitor the companion uses Hyprsunset gamma for dimming. With mixed DDC/CI
+availability, gamma stays neutral while any monitor is controlled in hardware.
+
+After review and approval to activate the integration:
+
+1. Deploy the updated Focus package using the update steps above.
+2. Back up `~/.config/hypr/hyprsunset.conf`. Replace its fixed-hour profiles
+   with a single neutral profile so they don't override the calendar.
+
+   ```ini
+   max-gamma = 150
+   profile {
+       time = 00:00
+       identity = true
+       gamma = 1.0
+   }
+   ```
+
+3. Copy [the user unit](../deploy/focus-display.service) to
+   `~/.config/systemd/user/focus-display.service`, run
+   `systemctl --user daemon-reload`, and restart Hyprsunset with
+   `systemctl --user restart hyprsunset.service`. Enable and start the companion
+   with `systemctl --user enable --now focus-display.service`.
+4. Check `journalctl --user -u focus-display.service` during the first transition.
+   The service checks calendar status about every 15 seconds.
+
+To roll back, run `systemctl --user disable --now focus-display.service` with
+the configured monitors awake so it can restore their brightness. If a monitor
+is disconnected, reconnect it and let the companion reconcile during daytime
+before removing its configuration. Saved brightness is kept in
+`${XDG_STATE_HOME:-$HOME/.local/state}/focus/brightness.json` until restored.
+Restore the backed-up Hyprsunset config and restart Hyprsunset.

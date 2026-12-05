@@ -1,0 +1,14 @@
+# Percentages of each display's own brightness before wind-down.
+wind_down_percent = 80
+bedtime_percent = 40
+
+# Copy the identifiers from ddcutil detect.
+# [[monitors]]
+# manufacturer = "DEL"
+# model = "AW2725DM"
+# serial = "your-monitor-serial"
+
+# [[monitors]]
+# manufacturer = "AUS"
+# model = "ASUS VZ24EHE"
+# serial = "your-monitor-serial"

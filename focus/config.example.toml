@@ -2,6 +2,7 @@
 [calendar]
 url = ""
 lock_keywords = ["job search", "french", "project", "workout"]
+sleep_titles = ["Sleep", "Bedtime"]
 poll_interval_seconds = 60
 
 [hosts]

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from focus import calendar_feed, daemon, fetch, recovery, service_paths
+from focus import calendar_feed, daemon, display, fetch, recovery, service_paths
 from focus.__main__ import main as cli_main
 from focus.config import ConfigError, load_config
 from focus.hosts import apply, read_block
@@ -78,6 +78,60 @@ async def eventually(predicate):
     async with asyncio.timeout(4):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
+    runtime, state, hosts, config_path = paths
+    start = CALENDAR_START.replace(hour=23, minute=59)
+    text = calendar(start).replace("SUMMARY:Project", "SUMMARY:sLeEp")
+    (state / "calendar.ics").write_text(text)
+    clock = [start - timedelta(minutes=30)]
+    commands = []
+
+    async def unavailable(*_):
+        return None
+
+    def command(*args):
+        commands.append(args)
+        return "ok"
+
+    monkeypatch.setattr(daemon, "refresh_calendar", unavailable)
+    monkeypatch.setattr(display, "command", command)
+
+    async def run():
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+            now=lambda: clock[0],
+        )
+        stop = asyncio.Event()
+        task = asyncio.create_task(service.run(stop))
+        controller = display.DisplayController((), {}, state / "brightness.json")
+        try:
+            await eventually(service.socket.exists)
+            for now, color, gamma in (
+                (clock[0], ("temperature", "3000"), "80"),
+                (start, ("temperature", "2500"), "40"),
+                (start + timedelta(minutes=2), ("identity",), "100"),
+                (start + timedelta(days=1), ("temperature", "2500"), "40"),
+            ):
+                clock[0] = now
+                phase = await asyncio.to_thread(display.read_phase, service.socket)
+                controller.apply(phase)
+                assert commands[-2:] == [
+                    ("hyprctl", "hyprsunset", *color),
+                    ("hyprctl", "hyprsunset", "gamma", gamma),
+                ]
+                assert hosts.read_text() == ORIGINAL
+        finally:
+            stop.set()
+            await task
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("locked", [False, True])

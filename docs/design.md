@@ -61,6 +61,18 @@ Waybar sketch:
 🔓 Flex, locks 6:30
 ```
 
+### Optional Hyprland bedtime lighting
+
+The main calendar also drives display lighting. Timed events matching
+`calendar.sleep_titles` start wind-down 30 minutes before bedtime and end
+night lighting at wake-up. The authorized `status` response exposes the
+display phase derived from the same live or cached calendar.
+
+A separate desktop user service applies Hyprsunset color temperature and
+optionally dims configured monitors through DDC/CI. It records and restores
+each monitor's pre-wind-down brightness. See the
+[activation and rollback instructions](install.md#bedtime-lighting).
+
 ## Calls made without Pouyan (change any of these)
 - Python for the service. It fits his existing tooling; use an iCal library that handles recurring events.
 - Matching by event title keywords, because iCal has no colors.

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import fetch, ipc
 from .app_worker import AppWorker
+from .bedtime import display_phase
 from .blocklist import hosts_for
 from .calendar_feed import load_cached_calendar, refresh_calendar
 from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
@@ -171,6 +172,11 @@ class FocusDaemon:
             "title": title or None,
             "until": _iso(state.until),
             "calendar": self.calendar_source,
+            "display_phase": (
+                None
+                if self.calendar_source == "unavailable"
+                else display_phase(self.policy.events, now, self.config.sleep_titles)
+            ),
             "youtube_starts": _iso(starts),
             "youtube_until": _iso(expires),
             "youtube_open": self.policy.youtube_open(now, elapsed)
