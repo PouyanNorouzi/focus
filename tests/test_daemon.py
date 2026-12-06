@@ -297,7 +297,7 @@ def test_service_rejects_other_peer_uid_and_oversize_request(paths):
     runtime, state, _, config_path = paths
     config = load_config(config_path, development=True)
 
-    async def run(uid, send):
+    async def run(uid, check):
         service = daemon.FocusDaemon(
             config, runtime, state, uid, os.getgid(), FixtureWorker()
         )
@@ -306,20 +306,40 @@ def test_service_rejects_other_peer_uid_and_oversize_request(paths):
         task = asyncio.create_task(service.run(stop))
         try:
             await eventually(path.exists)
-            assert not (await asyncio.to_thread(send, path))["ok"]
+            await asyncio.to_thread(check, path)
+            assert not task.done()
         finally:
             stop.set()
             await task
 
+    def connect(path):
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(3)
+        client.connect(str(path))
+        return client
+
     def oversized(path):
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(3)
-            client.connect(str(path))
+        with connect(path) as client:
             client.sendall(b" " * 5000 + b"\n")
-            return json.loads(client.makefile("rb").readline())
+            reply = json.loads(client.makefile("rb").readline())
+        assert reply == {"ok": False, "error": "invalid or oversized request"}
+
+    def other_user(path):
+        # focusd refuses a wrong-UID peer before reading anything. A client
+        # that sends nothing always receives the refusal.
+        with connect(path) as client:
+            reply = json.loads(client.makefile("rb").readline())
+        assert reply == {"ok": False, "error": "unauthorized local user"}
+        # A client that sends a request races the close: it may get the
+        # refusal, or find the connection closed while sending or reading.
+        try:
+            reply = request(path, {"command": "status"})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        assert reply == {"ok": False, "error": "unauthorized local user"}
 
     asyncio.run(run(os.getuid(), oversized))
-    asyncio.run(run(os.getuid() + 1, lambda path: request(path, {"command": "status"})))
+    asyncio.run(run(os.getuid() + 1, other_user))
 
 
 def test_idle_connections_are_bounded_without_delaying_hosts(paths, monkeypatch):
