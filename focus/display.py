@@ -37,7 +37,11 @@ UNAVAILABLE = {
     "phase": None,
     "night_light": "off",
     "temperature": None,
+    "ddc_unavailable": [],
 }
+# Desktop shells rely on these keys. Later keys are additions, so a client
+# accepts any status that has these.
+STATUS_KEYS = {"available", "phase", "night_light", "temperature"}
 
 
 def effective(phase: str | None) -> str:
@@ -286,6 +290,13 @@ class DisplayController:
             "phase": phase,
             "night_light": night_light,
             "temperature": temperature,
+            # Monitors whose last DDC call failed. They keep their brightness,
+            # and gamma stays neutral while any other monitor dims through DDC.
+            "ddc_unavailable": [
+                monitor.model
+                for monitor in self.monitors
+                if monitor.key in self.failures
+            ],
         }
 
     def night_light(self, action: str) -> dict:
@@ -400,7 +411,7 @@ def ask(path: Path | None, payload: dict) -> dict | None:
     except (OSError, ValueError, RecursionError):
         return None
     status = reply.get("status")
-    if not isinstance(status, dict) or status.keys() != UNAVAILABLE.keys():
+    if not isinstance(status, dict) or not STATUS_KEYS <= status.keys():
         return None
     return reply
 
@@ -412,6 +423,10 @@ def describe(status: dict) -> str:
     line += f", phase {status['phase'] or 'unknown'}"
     if not status["available"]:
         line += " (unavailable)"
+    if status.get("ddc_unavailable"):
+        line += "; no DDC brightness for " + ", ".join(
+            map(str, status["ddc_unavailable"])
+        )
     return line
 
 

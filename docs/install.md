@@ -293,7 +293,9 @@ display in `~/.config/focus/display.toml`. Start from
 [the display config example](../deploy/display.example.toml). To confirm
 access, use `ddcutil --sn YOUR_SERIAL --brief getvcp 10`. Without a configured
 monitor the companion uses Hyprsunset gamma for dimming. With mixed DDC/CI
-availability, gamma stays neutral while any monitor is controlled in hardware.
+availability, gamma stays neutral while any monitor is controlled in hardware,
+so a monitor whose DDC fails keeps its brightness. Status lists it under
+`ddc_unavailable`.
 
 After review and approval to activate the integration:
 
@@ -353,7 +355,7 @@ A desktop shell polls the status and sends toggles. It must never call
 `status --json` always exits 0 and prints one line:
 
 ```json
-{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000}
+{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000, "ddc_unavailable": []}
 ```
 
 - `available` is false when the companion is not running or Hyprsunset is
@@ -363,6 +365,10 @@ A desktop shell polls the status and sends toggles. It must never call
   phase is kept for about a minute before it becomes null.
 - `night_light` is `off`, `manual`, `wind_down`, or `bedtime`.
 - `temperature` is the applied Kelvin value, or null when neutral.
+- `ddc_unavailable` lists the model names of configured monitors whose last
+  DDC/CI call failed, so their brightness was not changed. It is empty when
+  every monitor answers or the companion is unreachable. Shells should accept
+  a status without it from an older companion, and ignore keys they don't know.
 
 `night-light` applies the change before replying and prints the resulting
 status JSON. Exit codes:

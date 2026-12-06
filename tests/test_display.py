@@ -2,6 +2,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -91,24 +92,30 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     controller.apply("wind_down")
     controller.apply("wind_down")
     assert writes == [("A", 40), ("B", 60)]
+    assert controller.status()["ddc_unavailable"] == []
 
     unavailable.add("B")
     restarted = display.DisplayController(monitors, levels, state)
     restarted.apply("bedtime")
     assert brightness == {"A": 20, "B": 60}
     assert compositor[-2] == ("hyprsunset", "gamma", "100")
+    # The monitor that keeps its brightness is reported, not compensated.
+    assert restarted.status()["ddc_unavailable"] == ["Two"]
     unavailable.add("A")
     restarted.apply("bedtime")
     assert compositor[-2] == ("hyprsunset", "gamma", "40")
+    assert restarted.status()["ddc_unavailable"] == ["One", "Two"]
 
     unavailable.remove("A")
     restarted.apply("day")
     assert brightness == {"A": 50, "B": 60}
     assert len(restarted.saved) == 1
+    assert restarted.status()["ddc_unavailable"] == ["Two"]
     unavailable.clear()
     restarted.apply("day")
     assert brightness == {"A": 50, "B": 75}
     assert not restarted.saved
+    assert restarted.status()["ddc_unavailable"] == []
     assert compositor[-2:] == [
         ("hyprsunset", "gamma", "100"),
         ("hyprsunset", "identity"),
@@ -210,6 +217,7 @@ def test_manual_night_light_during_day_changes_only_temperature(tmp_path, hyprsu
         "phase": "day",
         "night_light": "off",
         "temperature": None,
+        "ddc_unavailable": [],
     }
     assert lights.night_light("on")["ok"]
     assert hyprsunset.color == ("temperature", "4000")
@@ -236,6 +244,7 @@ def test_calendar_preset_wins_and_refuses_manual(tmp_path, hyprsunset):
         "phase": "wind_down",
         "night_light": "wind_down",
         "temperature": 3000,
+        "ddc_unavailable": [],
     }
     for action in display.ACTIONS:
         reply = lights.night_light(action)
@@ -276,6 +285,7 @@ def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
         "phase": None,
         "night_light": "off",
         "temperature": None,
+        "ddc_unavailable": [],
     }
 
 
@@ -307,6 +317,7 @@ def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch)
         "phase": "bedtime",
         "night_light": "bedtime",
         "temperature": 2500,
+        "ddc_unavailable": [],
     }
 
     # focusd restarting: reads fail, the bedtime preset stays in place.
@@ -333,6 +344,7 @@ def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch)
         "phase": None,
         "night_light": "off",
         "temperature": None,
+        "ddc_unavailable": [],
     }
     assert writes == [20, 50]
     assert compositor[-2:] == [("gamma", "100"), ("identity",)]
@@ -354,6 +366,7 @@ def test_hyprsunset_failure_reports_unavailable(tmp_path, hyprsunset):
             "phase": "day",
             "night_light": "off",
             "temperature": None,
+            "ddc_unavailable": [],
         },
     }
     lights.apply("day")
@@ -463,6 +476,7 @@ def test_control_socket_end_to_end(tmp_path, hyprsunset, capsys):
             "phase": "day",
             "night_light": "manual",
             "temperature": 4000,
+            "ddc_unavailable": [],
         }
         assert display.main([*control, "status", "--json"]) == 0
         assert json.loads(capsys.readouterr().out) == out
@@ -597,3 +611,31 @@ def test_shutdown_removes_socket_then_restores_neutral(
     assert hyprsunset.socket_seen[:4] == [True] * 4
     assert hyprsunset.socket_seen[-2:] == [False, False]
     assert not path.exists()
+
+
+def test_client_accepts_status_with_the_original_keys(monkeypatch, capsys):
+    path = Path("/run/user/example/focus/display.sock")
+    original = {
+        "available": True,
+        "phase": "bedtime",
+        "night_light": "bedtime",
+        "temperature": 2500,
+    }
+    replies = []
+    monkeypatch.setattr(display, "request", lambda *_: replies.pop(0))
+
+    # A companion from before ddc_unavailable existed is still reachable.
+    replies.append({"ok": True, "status": original})
+    assert display.show_status(path, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out) == original
+
+    replies.append({"ok": True, "status": original | {"ddc_unavailable": ["Two"]}})
+    assert display.show_status(path, as_json=False) == 0
+    assert capsys.readouterr().out == (
+        "night light bedtime at 2500 K, phase bedtime; no DDC brightness for Two\n"
+    )
+
+    # A status missing an original key is not trusted.
+    replies.append({"ok": True, "status": {"available": True}})
+    assert display.show_status(path, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out) == display.UNAVAILABLE
