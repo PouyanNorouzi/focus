@@ -6,6 +6,12 @@ bedtime_percent = 40
 # Manual night light changes only the temperature, never brightness or gamma.
 # night_light_temperature = 4000
 
+# Minutes between DDC/CI checks of each monitor (1 to 60). Phase changes always
+# check at once. A brightness change made with the monitor's own buttons, or a
+# monitor whose DDC comes back, is corrected up to this long after it happens.
+# Each ddcutil call costs a few tenths of a second of CPU.
+# ddc_check_minutes = 5
+
 # Copy the identifiers from ddcutil detect.
 # [[monitors]]
 # manufacturer = "DEL"

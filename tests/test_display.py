@@ -95,13 +95,17 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     assert controller.status()["ddc_unavailable"] == []
 
     unavailable.add("B")
-    restarted = display.DisplayController(monitors, levels, state)
+    clock = [0.0]
+    restarted = display.DisplayController(
+        monitors, levels, state, clock=lambda: clock[0]
+    )
     restarted.apply("bedtime")
     assert brightness == {"A": 20, "B": 60}
     assert compositor[-2] == ("hyprsunset", "gamma", "100")
     # The monitor that keeps its brightness is reported, not compensated.
     assert restarted.status()["ddc_unavailable"] == ["Two"]
     unavailable.add("A")
+    clock[0] += restarted.ddc_interval
     restarted.apply("bedtime")
     assert compositor[-2] == ("hyprsunset", "gamma", "40")
     assert restarted.status()["ddc_unavailable"] == ["One", "Two"]
@@ -112,6 +116,7 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     assert len(restarted.saved) == 1
     assert restarted.status()["ddc_unavailable"] == ["Two"]
     unavailable.clear()
+    clock[0] += restarted.ddc_interval
     restarted.apply("day")
     assert brightness == {"A": 50, "B": 75}
     assert not restarted.saved
@@ -120,6 +125,97 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
         ("hyprsunset", "gamma", "100"),
         ("hyprsunset", "identity"),
     ]
+
+
+def test_ddc_is_used_on_phase_changes_and_then_at_most_every_interval(
+    tmp_path, monkeypatch
+):
+    monitors = (display.Monitor("DEL", "One", "A"), display.Monitor("AUS", "Two", "B"))
+    brightness = {"A": 50, "B": 80}
+    ddc = []
+    unavailable = set()
+
+    def command(tool, *args, timeout=None):
+        if tool == "hyprctl":
+            return "ok"
+        serial = args[args.index("--sn") + 1]
+        ddc.append((serial, args[-2] if args[-2] == "getvcp" else args[-3]))
+        if serial in unavailable:
+            raise OSError("no DDC")
+        if args[-2:] == ("getvcp", "10"):
+            return f"VCP 10 C {brightness[serial]} 100"
+        brightness[serial] = int(args[-1])
+        return ""
+
+    monkeypatch.setattr(display, "command", command)
+    clock = [1000.0]
+    levels = {"wind_down": 80, "bedtime": 40}
+    lights = display.DisplayController(
+        monitors, levels, tmp_path / "b.json", ddc_minutes=5, clock=lambda: clock[0]
+    )
+    assert lights.ddc_interval == 300
+
+    lights.apply("wind_down")
+    assert brightness == {"A": 40, "B": 64}
+    ddc.clear()
+    # Polls within the interval leave DDC alone.
+    for _ in range(19):
+        clock[0] += 15
+        lights.apply("wind_down")
+    assert ddc == []
+
+    # A phase change uses DDC at once.
+    clock[0] += 15
+    lights.apply("bedtime")
+    assert brightness == {"A": 20, "B": 32}
+    ddc.clear()
+
+    # A change made with the monitor's buttons is corrected at the next check.
+    brightness["A"] = 70
+    unavailable.add("B")
+    clock[0] += display.DDC_CHECK_MINUTES * 60 - 1
+    lights.apply("bedtime")
+    assert ddc == [] and brightness["A"] == 70
+    clock[0] += 1
+    lights.apply("bedtime")
+    assert brightness["A"] == 20
+    assert ddc == [("A", "getvcp"), ("A", "setvcp"), ("B", "getvcp")]
+    assert lights.status()["ddc_unavailable"] == ["Two"]
+
+    # A failed monitor is retried at the same pace and stays reported meanwhile.
+    ddc.clear()
+    unavailable.clear()
+    clock[0] += 15
+    lights.apply("bedtime")
+    assert ddc == []
+    assert lights.status()["ddc_unavailable"] == ["Two"]
+    # Gamma stays neutral: monitor A is still dimmed in hardware.
+    assert lights.hardware
+    clock[0] += 300
+    lights.apply("bedtime")
+    assert lights.status()["ddc_unavailable"] == []
+
+    # Waking restores at once. A shutdown forces DDC even within the interval.
+    lights.apply("day")
+    assert brightness == {"A": 50, "B": 80}
+    assert not lights.saved
+    lights.save({monitors[0].key: 60})
+    clock[0] += 15
+    lights.apply("day")
+    assert brightness["A"] == 50
+    lights.apply("day", force_ddc=True)
+    assert brightness["A"] == 60
+
+
+def test_ddc_check_minutes_setting(tmp_path):
+    config = tmp_path / "display.toml"
+    assert display.load_settings(config)[3] == display.DDC_CHECK_MINUTES
+    config.write_text("ddc_check_minutes = 2\n")
+    assert display.load_settings(config)[3] == 2
+    for value in ("0", "61", "2.5", '"5"', "true"):
+        config.write_text(f"ddc_check_minutes = {value}\n")
+        with pytest.raises(ValueError, match="ddc_check_minutes"):
+            display.load_settings(config)
 
 
 @pytest.mark.parametrize(

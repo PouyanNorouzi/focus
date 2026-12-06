@@ -24,6 +24,9 @@ POLL_SECONDS = 15
 TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
 NIGHT_LIGHT_TEMPERATURE = 4000
+# Each ddcutil call costs a few tenths of a second of CPU, so a monitor is
+# checked when the phase changes and otherwise at most this often.
+DDC_CHECK_MINUTES = 5
 # Keep the last known phase through this many unknown polls (about a minute),
 # so a focusd restart or a failed read at night does not flash daytime.
 PHASE_GRACE_POLLS = 4
@@ -101,7 +104,9 @@ def command(*args: str, timeout: float = 4) -> str:
     return result.stdout.strip()
 
 
-def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int], int]:
+def load_settings(
+    path: Path,
+) -> tuple[tuple[Monitor, ...], dict[str, int], int, int]:
     try:
         with path.open("rb") as handle:
             settings = tomllib.load(handle)
@@ -120,6 +125,9 @@ def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int], int]
     night_light = settings.get("night_light_temperature", NIGHT_LIGHT_TEMPERATURE)
     if type(night_light) is not int or not 1000 <= night_light <= 6500:
         raise ValueError("night_light_temperature must be an integer from 1000 to 6500")
+    ddc_minutes = settings.get("ddc_check_minutes", DDC_CHECK_MINUTES)
+    if type(ddc_minutes) is not int or not 1 <= ddc_minutes <= 60:
+        raise ValueError("ddc_check_minutes must be an integer from 1 to 60")
     monitors = []
     entries = settings.get("monitors", [])
     if not isinstance(entries, list):
@@ -136,7 +144,7 @@ def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int], int]
         monitors.append(Monitor(*(entry[field].strip() for field in fields)))
     if len(set(monitors)) != len(monitors):
         raise ValueError("duplicate monitor identity")
-    return tuple(monitors), levels, night_light
+    return tuple(monitors), levels, night_light, ddc_minutes
 
 
 def read_phase(path: Path) -> str | None:
@@ -178,6 +186,8 @@ class DisplayController:
         levels: dict[str, int],
         state_path: Path,
         night_light: int = NIGHT_LIGHT_TEMPERATURE,
+        ddc_minutes: int = DDC_CHECK_MINUTES,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.monitors = monitors
         self.levels = levels
@@ -193,6 +203,12 @@ class DisplayController:
         self.lock = threading.Lock()
         self.saved = load_saved(state_path)
         self.failures: set[str] = set()
+        # Per monitor: when DDC may next be used, and whether the last attempt
+        # dimmed it in hardware. Only the poll thread uses these.
+        self.ddc_interval = ddc_minutes * 60
+        self.clock = clock
+        self.next_ddc: dict[str, float] = {}
+        self.dimmed: dict[str, bool] = {}
 
     def save(self, values: dict[str, int]) -> None:
         self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -234,22 +250,30 @@ class DisplayController:
             print(f"focus-display: {message}", file=sys.stderr)
             self.failures.add(key)
 
-    def apply(self, phase: str | None) -> None:
+    def apply(self, phase: str | None, force_ddc: bool = False) -> None:
         if phase is not None:
             self.unknown_polls = 0
         elif self.phase is not None and self.unknown_polls < PHASE_GRACE_POLLS:
             self.unknown_polls += 1
             phase = self.phase
-        hardware = False
+        # A phase change uses DDC at once. Otherwise each monitor is checked
+        # at most every ddc_interval, so brightness changed with the monitor's
+        # own buttons, or DDC coming back, is noticed that much later.
+        force_ddc |= effective(phase) != effective(self.phase)
+        now = self.clock()
         for monitor in self.monitors:
+            key = monitor.key
+            if not force_ddc and now < self.next_ddc.get(key, now):
+                continue
+            self.next_ddc[key] = now + self.ddc_interval
             try:
-                hardware |= self.reconcile_monitor(monitor, effective(phase))
+                self.dimmed[key] = self.reconcile_monitor(monitor, effective(phase))
             except (OSError, ValueError, subprocess.SubprocessError):
-                self.report(
-                    monitor.key, f"brightness control unavailable for {monitor.model}"
-                )
+                self.dimmed[key] = False
+                self.report(key, f"brightness control unavailable for {monitor.model}")
             else:
-                self.failures.discard(monitor.key)
+                self.failures.discard(key)
+        hardware = any(self.dimmed.get(monitor.key) for monitor in self.monitors)
         with self.lock:
             # Any change of lighting phase ends manual night light, so the day
             # after a wake event starts neutral. An unknown phase counts as day.
@@ -462,8 +486,10 @@ def set_night_light(path: Path | None, action: str) -> int:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        monitors, levels, night_light = load_settings(args.config)
-        controller = DisplayController(monitors, levels, args.state, night_light)
+        monitors, levels, night_light, ddc_minutes = load_settings(args.config)
+        controller = DisplayController(
+            monitors, levels, args.state, night_light, ddc_minutes
+        )
         if args.control is None:
             raise ValueError("XDG_RUNTIME_DIR is not set; pass --control")
         server = open_control(args.control)
@@ -498,7 +524,7 @@ def run(args: argparse.Namespace) -> int:
         worker.join()
         server.close()
         controller.manual = False
-        controller.apply("day")
+        controller.apply("day", force_ddc=True)
     return 0
 
 

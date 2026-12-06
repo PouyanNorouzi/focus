@@ -297,6 +297,13 @@ availability, gamma stays neutral while any monitor is controlled in hardware,
 so a monitor whose DDC fails keeps its brightness. Status lists it under
 `ddc_unavailable`.
 
+Each `ddcutil` call costs a few tenths of a second of CPU, so the companion
+uses DDC for a monitor when the lighting phase changes and otherwise at most
+every `ddc_check_minutes` (default 5, from 1 to 60). A brightness change made
+with the monitor's own buttons during wind-down or bedtime, or a monitor whose
+DDC comes back, is corrected up to that long after it happens. Stopping the
+companion restores saved brightness at once.
+
 After review and approval to activate the integration:
 
 1. Deploy the updated Focus package with the
