@@ -72,7 +72,10 @@ exposes the display phase derived from the same live or cached calendar.
 
 A separate desktop user service applies Hyprsunset color temperature and
 optionally dims configured monitors through DDC/CI. It records and restores
-each monitor's pre-wind-down brightness. See the
+each monitor's pre-wind-down brightness. If it cannot read the phase from
+focusd, it keeps the last known phase for four polls (about a minute) before
+treating the phase as unknown, which lights like daytime. A focusd restart at
+night therefore doesn't flash daytime lighting. See the
 [activation and rollback instructions](install.md#bedtime-lighting).
 
 The companion is the only program that writes Hyprsunset temperature, gamma

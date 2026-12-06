@@ -222,8 +222,12 @@ def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
     lights = controller(tmp_path)
     lights.apply("day")
     lights.night_light("on")
-    # Losing focusd or its calendar is not a phase change.
-    lights.apply(None)
+    # Losing focusd or its calendar is not a phase change, during the grace
+    # or after it.
+    for _ in range(display.PHASE_GRACE_POLLS + 1):
+        lights.apply(None)
+        assert lights.status()["night_light"] == "manual"
+    assert lights.status()["phase"] is None
     lights.apply("day")
     assert lights.status()["night_light"] == "manual"
     lights.apply("wind_down")
@@ -233,6 +237,65 @@ def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
     assert hyprsunset.color == ("identity",)
     lights.night_light("on")
     lights.apply("bedtime")
+    # The last phase is held briefly, then an unknown phase counts as day.
+    for _ in range(display.PHASE_GRACE_POLLS + 1):
+        lights.apply(None)
+    assert lights.status() == {
+        "available": True,
+        "phase": None,
+        "night_light": "off",
+        "temperature": None,
+    }
+
+
+def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch):
+    monitor = display.Monitor("DEL", "One", "A")
+    brightness = [50]
+    writes = []
+    compositor = []
+
+    def command(tool, *args, timeout=None):
+        if tool == "hyprctl":
+            compositor.append(args[1:])
+            return "ok"
+        if args[-2:] == ("getvcp", "10"):
+            return f"VCP 10 C {brightness[0]} 100"
+        brightness[0] = int(args[-1])
+        writes.append(brightness[0])
+        return ""
+
+    monkeypatch.setattr(display, "command", command)
+    state = tmp_path / "brightness.json"
+    levels = {"wind_down": 80, "bedtime": 40}
+    lights = display.DisplayController((monitor,), levels, state)
+    lights.apply("bedtime")
+    assert writes == [20]
+    saved = state.read_text()
+    bedtime = {
+        "available": True,
+        "phase": "bedtime",
+        "night_light": "bedtime",
+        "temperature": 2500,
+    }
+
+    # focusd restarting: reads fail, the bedtime preset stays in place.
+    for _ in range(display.PHASE_GRACE_POLLS):
+        compositor.clear()
+        lights.apply(None)
+        assert lights.status() == bedtime
+        assert compositor == [("gamma", "100"), ("temperature", "2500")]
+    assert writes == [20]
+    assert state.read_text() == saved
+    assert lights.night_light("on")["error"] == "calendar_preset"
+
+    # A known phase starts the grace over.
+    lights.apply("bedtime")
+    for _ in range(display.PHASE_GRACE_POLLS):
+        lights.apply(None)
+    assert lights.status() == bedtime
+    assert writes == [20]
+
+    # focusd stays down: lighting ends up neutral and brightness is restored.
     lights.apply(None)
     assert lights.status() == {
         "available": True,
@@ -240,6 +303,9 @@ def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
         "night_light": "off",
         "temperature": None,
     }
+    assert writes == [20, 50]
+    assert compositor[-2:] == [("gamma", "100"), ("identity",)]
+    assert json.loads(state.read_text()) == {}
 
 
 def test_hyprsunset_failure_reports_unavailable(tmp_path, hyprsunset):

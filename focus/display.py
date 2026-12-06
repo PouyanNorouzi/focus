@@ -24,6 +24,9 @@ POLL_SECONDS = 15
 TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
 NIGHT_LIGHT_TEMPERATURE = 4000
+# Keep the last known phase through this many unknown polls (about a minute),
+# so a focusd restart or a failed read at night does not flash daytime.
+PHASE_GRACE_POLLS = 4
 # Keep a control request well inside the client's 3 s timeout: wait at most
 # LOCK_WAIT for the lighting lock, then at most two hyprctl calls.
 HYPRCTL_TIMEOUT = 1
@@ -158,6 +161,7 @@ class DisplayController:
         self.night_light_temperature = night_light
         # Manual night light lives in memory only and never survives a restart.
         self.phase: str | None = None
+        self.unknown_polls = 0
         self.manual = False
         self.hardware = False
         # Serializes phase, manual and Hyprsunset writes between the poll loop
@@ -214,6 +218,11 @@ class DisplayController:
             self.failures.add(key)
 
     def apply(self, phase: str | None) -> None:
+        if phase is not None:
+            self.unknown_polls = 0
+        elif self.phase is not None and self.unknown_polls < PHASE_GRACE_POLLS:
+            self.unknown_polls += 1
+            phase = self.phase
         hardware = False
         for monitor in self.monitors:
             try:

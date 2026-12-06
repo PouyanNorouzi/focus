@@ -317,7 +317,9 @@ After review and approval to activate the integration:
    `systemctl --user restart hyprsunset.service`. Enable and start the companion
    with `systemctl --user enable --now focus-display.service`.
 4. Check `journalctl --user -u focus-display.service` during the first transition.
-   The service checks calendar status about every 15 seconds.
+   The service checks calendar status about every 15 seconds. If focusd can't
+   be read, it keeps the last known phase for four checks (about a minute),
+   then returns to daytime lighting.
 
 To roll back, run `systemctl --user disable --now focus-display.service` with
 the configured monitors awake so it can restore their brightness. If a monitor
@@ -353,7 +355,8 @@ A desktop shell polls the status and sends toggles. It must never call
 - `available` is false when the companion is not running or Hyprsunset is
   unreachable.
 - `phase` is `day`, `wind_down`, `bedtime`, or null when focusd or its
-  calendar data is unavailable.
+  calendar data is unavailable. When focusd can't be read, the last known
+  phase is kept for about a minute before it becomes null.
 - `night_light` is `off`, `manual`, `wind_down`, or `bedtime`.
 - `temperature` is the applied Kelvin value, or null when neutral.
 
