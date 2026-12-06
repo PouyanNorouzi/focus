@@ -1,5 +1,11 @@
+import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from focus import display
 from focus.bedtime import display_phase
@@ -64,7 +70,7 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     unavailable = set()
     compositor = []
 
-    def command(tool, *args):
+    def command(tool, *args, timeout=None):
         if tool == "hyprctl":
             compositor.append(args)
             return "ok"
@@ -90,10 +96,10 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     restarted = display.DisplayController(monitors, levels, state)
     restarted.apply("bedtime")
     assert brightness == {"A": 20, "B": 60}
-    assert compositor[-1] == ("hyprsunset", "gamma", "100")
+    assert compositor[-2] == ("hyprsunset", "gamma", "100")
     unavailable.add("A")
     restarted.apply("bedtime")
-    assert compositor[-1] == ("hyprsunset", "gamma", "40")
+    assert compositor[-2] == ("hyprsunset", "gamma", "40")
 
     unavailable.remove("A")
     restarted.apply("day")
@@ -104,8 +110,8 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     assert brightness == {"A": 50, "B": 75}
     assert not restarted.saved
     assert compositor[-2:] == [
-        ("hyprsunset", "identity"),
         ("hyprsunset", "gamma", "100"),
+        ("hyprsunset", "identity"),
     ]
 
 
@@ -120,3 +126,377 @@ def test_wind_down_without_matching_wake_returns_to_day():
     assert display_phase([lookalike], start, ("Evening",)) == "day"
     assert display_phase([wind_down], start, ("Evening",)) == "wind_down"
     assert display_phase([wind_down, distant], end, ("Evening",)) == "day"
+
+
+class FakeHyprsunset:
+    """Record hyprctl calls; DDC calls would fail the test."""
+
+    def __init__(self):
+        self.calls = []
+        self.reachable = True
+        self.rejects = set()
+        self.watch = None
+        self.socket_seen = []
+
+    def __call__(self, tool, *args, timeout=None):
+        assert tool == "hyprctl", "night light must not touch DDC"
+        assert timeout == display.HYPRCTL_TIMEOUT
+        if self.watch:
+            self.socket_seen.append(self.watch.exists())
+        if not self.reachable:
+            raise OSError("no hyprsunset")
+        if args[1] in self.rejects:
+            return "error"
+        self.calls.append(args[1:])
+        return "ok"
+
+    @property
+    def color(self):
+        return [call for call in self.calls if call[0] != "gamma"][-1]
+
+    @property
+    def gamma(self):
+        return [call for call in self.calls if call[0] == "gamma"][-1]
+
+
+@pytest.fixture
+def hyprsunset(monkeypatch):
+    fake = FakeHyprsunset()
+    monkeypatch.setattr(display, "command", fake)
+    return fake
+
+
+def controller(tmp_path, temperature=4000):
+    levels = {"wind_down": 80, "bedtime": 40}
+    return display.DisplayController((), levels, tmp_path / "b.json", temperature)
+
+
+def test_manual_night_light_during_day_changes_only_temperature(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    assert lights.status() == {
+        "available": True,
+        "phase": "day",
+        "night_light": "off",
+        "temperature": None,
+    }
+    assert lights.night_light("on")["ok"]
+    assert hyprsunset.color == ("temperature", "4000")
+    assert hyprsunset.gamma == ("gamma", "100")
+    assert lights.status()["night_light"] == "manual"
+    assert lights.status()["temperature"] == 4000
+    assert lights.night_light("toggle")["status"]["night_light"] == "off"
+    assert hyprsunset.color == ("identity",)
+    lights.night_light("toggle")
+    lights.apply("day")
+    assert hyprsunset.color == ("temperature", "4000")
+    lights.night_light("off")
+    assert hyprsunset.color == ("identity",)
+
+
+def test_calendar_preset_wins_and_refuses_manual(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    lights.apply("wind_down")
+    assert hyprsunset.color == ("temperature", "3000")
+    assert lights.status() == {
+        "available": True,
+        "phase": "wind_down",
+        "night_light": "wind_down",
+        "temperature": 3000,
+    }
+    for action in display.ACTIONS:
+        reply = lights.night_light(action)
+        assert not reply["ok"]
+        assert reply["status"]["night_light"] == "wind_down"
+    assert hyprsunset.color == ("temperature", "3000")
+    lights.apply("bedtime")
+    assert lights.status()["night_light"] == "bedtime"
+    assert lights.status()["temperature"] == 2500
+    assert not lights.night_light("off")["ok"]
+    assert hyprsunset.color == ("temperature", "2500")
+
+
+def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    # Losing focusd or its calendar is not a phase change.
+    lights.apply(None)
+    lights.apply("day")
+    assert lights.status()["night_light"] == "manual"
+    lights.apply("wind_down")
+    lights.apply("bedtime")
+    lights.apply("day")
+    assert lights.status()["night_light"] == "off"
+    assert hyprsunset.color == ("identity",)
+    lights.night_light("on")
+    lights.apply("bedtime")
+    lights.apply(None)
+    assert lights.status() == {
+        "available": True,
+        "phase": None,
+        "night_light": "off",
+        "temperature": None,
+    }
+
+
+def test_hyprsunset_failure_reports_unavailable(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    hyprsunset.reachable = False
+    lights.apply("day")
+    assert lights.status()["available"] is False
+    # A change that cannot be applied is reported and leaves nothing changed.
+    reply = lights.night_light("on")
+    assert reply == {
+        "ok": False,
+        "error": "hyprsunset_unavailable",
+        "status": {
+            "available": False,
+            "phase": "day",
+            "night_light": "off",
+            "temperature": None,
+        },
+    }
+    lights.apply("day")
+    assert hyprsunset.calls == []
+    hyprsunset.reachable = True
+    assert lights.night_light("on")["ok"]
+    assert lights.status()["available"] is True
+
+
+@pytest.mark.parametrize("rejected", ["gamma", "temperature"])
+def test_partly_failed_toggle_leaves_screen_unchanged(tmp_path, hyprsunset, rejected):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    hyprsunset.rejects.add(rejected)
+    reply = lights.night_light("on")
+    assert reply["error"] == "hyprsunset_unavailable"
+    assert reply["status"]["night_light"] == "off"
+    assert hyprsunset.color == ("identity",)
+    assert hyprsunset.gamma == ("gamma", "100")
+
+
+def test_status_never_shows_a_change_in_flight(tmp_path, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def command(tool, *args, timeout=None):
+        entered.set()
+        assert release.wait(5)
+        raise OSError("hyprsunset hung")
+
+    monkeypatch.setattr(display, "command", command)
+    lights = controller(tmp_path)
+    toggle = threading.Thread(target=lights.night_light, args=("on",))
+    toggle.start()
+    try:
+        assert entered.wait(5)
+        assert lights.status()["night_light"] == "off"
+    finally:
+        release.set()
+        toggle.join()
+    assert lights.status()["night_light"] == "off"
+
+
+def test_busy_companion_refuses_without_change(tmp_path, hyprsunset, monkeypatch):
+    monkeypatch.setattr(display, "LOCK_WAIT", 0.01)
+    lights = controller(tmp_path)
+    lights.apply("day")
+    with lights.lock:
+        assert lights.night_light("on")["error"] == "busy"
+    assert lights.status()["night_light"] == "off"
+    assert hyprsunset.color == ("identity",)
+
+
+def test_night_light_temperature_setting(tmp_path):
+    config = tmp_path / "display.toml"
+    assert display.load_settings(config)[2] == 4000
+    config.write_text("night_light_temperature = 3500\n")
+    assert display.load_settings(config)[2] == 3500
+    for value in ("900", "7000", "4000.0", '"4000"', "true"):
+        config.write_text(f"night_light_temperature = {value}\n")
+        with pytest.raises(ValueError):
+            display.load_settings(config)
+
+
+def test_dispatch_accepts_only_known_requests(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    for line in (
+        b"",
+        b"not json",
+        b'{"command": "on"}',
+        b'{"command": "override", "action": "youtube"}',
+        b'{"command": "night_light", "action": "dim"}',
+        b'{"command": "night_light", "action": "on", "temperature": 1000}',
+        b'{"command": "status", "extra": 1}',
+        b"[" * 4000,
+    ):
+        assert display.dispatch(line, lights) == {
+            "ok": False,
+            "error": "unsupported_request",
+        }
+    assert lights.status()["night_light"] == "off"
+
+
+def test_control_socket_end_to_end(tmp_path, hyprsunset, capsys):
+    path = tmp_path / "run/focus/display.sock"
+    lights = controller(tmp_path)
+    lights.apply("day")
+    server = display.open_control(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    with pytest.raises(OSError, match="already running"):
+        display.open_control(path)
+
+    stopping = threading.Event()
+    worker = threading.Thread(
+        target=display.serve, args=(server, lights, stopping.is_set)
+    )
+    worker.start()
+    control = ["--control", str(path)]
+    try:
+        assert display.main([*control, "night-light", "toggle"]) == 0
+        # Applied before the reply, not at the next poll.
+        assert hyprsunset.color == ("temperature", "4000")
+        out = json.loads(capsys.readouterr().out)
+        assert out == {
+            "available": True,
+            "phase": "day",
+            "night_light": "manual",
+            "temperature": 4000,
+        }
+        assert display.main([*control, "status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out) == out
+        assert display.main([*control, "status"]) == 0
+        assert capsys.readouterr().out == "night light manual at 4000 K, phase day\n"
+        assert display.main([*control, "night-light", "off"]) == 0
+        assert json.loads(capsys.readouterr().out)["night_light"] == "off"
+
+        lights.apply("bedtime")
+        assert display.main([*control, "night-light", "on"]) == 2
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["night_light"] == "bedtime"
+        assert "calendar lighting is active" in captured.err
+
+        lights.apply("day")
+        hyprsunset.reachable = False
+        assert display.main([*control, "night-light", "on"]) == 3
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["night_light"] == "off"
+        assert "Hyprsunset is unavailable" in captured.err
+    finally:
+        stopping.set()
+        worker.join()
+        server.close()
+
+    # A stale socket from a crashed companion is replaced.
+    display.open_control(path).close()
+
+
+def test_cli_reports_unavailable_without_companion(tmp_path, capsys):
+    control = ["--control", str(tmp_path / "missing.sock")]
+    assert display.main([*control, "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == display.UNAVAILABLE
+    assert display.main([*control, "night-light", "toggle"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == display.UNAVAILABLE
+    assert "unavailable" in captured.err
+
+
+def test_toggle_is_answered_during_a_slow_poll(tmp_path, monkeypatch, capsys):
+    monitor = display.Monitor("DEL", "One", "A")
+    state = tmp_path / "b.json"
+    state.write_text(json.dumps({monitor.key: 50}))
+    ddc_started, release = threading.Event(), threading.Event()
+    colors = []
+
+    def command(tool, *args, timeout=None):
+        if tool == "ddcutil":
+            ddc_started.set()
+            assert release.wait(5)
+            return ""
+        colors.append(args[1:])
+        return "ok"
+
+    monkeypatch.setattr(display, "command", command)
+    levels = {"wind_down": 80, "bedtime": 40}
+    lights = display.DisplayController((monitor,), levels, state)
+    path = tmp_path / "display.sock"
+    server = display.open_control(path)
+    stopping = threading.Event()
+    worker = threading.Thread(
+        target=display.serve, args=(server, lights, stopping.is_set)
+    )
+    worker.start()
+    # The poll restores saved brightness and blocks in DDC.
+    poll = threading.Thread(target=lights.apply, args=("day",))
+    poll.start()
+    try:
+        assert ddc_started.wait(5)
+        started = time.monotonic()
+        assert display.main(["--control", str(path), "night-light", "on"]) == 0
+        assert time.monotonic() - started < 1
+        assert colors[-2:] == [("gamma", "100"), ("temperature", "4000")]
+        assert json.loads(capsys.readouterr().out)["night_light"] == "manual"
+    finally:
+        release.set()
+        poll.join()
+        stopping.set()
+        worker.join()
+        server.close()
+    assert colors[-1] == ("temperature", "4000")
+
+
+def test_serve_survives_accept_errors(tmp_path, hyprsunset, monkeypatch, capsys):
+    class Server:
+        calls = 0
+
+        def accept(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError(24, "Too many open files")
+            raise TimeoutError
+
+    monkeypatch.setattr(display, "time", SimpleNamespace(sleep=lambda _: None))
+    server = Server()
+    display.serve(server, controller(tmp_path), lambda: server.calls >= 3)
+    assert server.calls == 3
+    assert "control socket error" in capsys.readouterr().err
+
+
+def test_shutdown_removes_socket_then_restores_neutral(
+    tmp_path, hyprsunset, monkeypatch, capsys
+):
+    path = tmp_path / "display.sock"
+    hyprsunset.watch = path
+    polls = iter(range(2))
+
+    def read_phase(_):
+        if next(polls) == 0:
+            return "day"
+        assert display.main(["--control", str(path), "night-light", "on"]) == 0
+        assert hyprsunset.color == ("temperature", "4000")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(display, "read_phase", read_phase)
+    monkeypatch.setattr(display, "POLL_SECONDS", 0)
+    monkeypatch.setattr(display.signal, "signal", lambda *_: None)
+    with pytest.raises(KeyboardInterrupt):
+        display.main(
+            [
+                "--control",
+                str(path),
+                "--config",
+                str(tmp_path / "none.toml"),
+                "--state",
+                str(tmp_path / "b.json"),
+            ]
+        )
+    assert hyprsunset.color == ("identity",)
+    assert hyprsunset.gamma == ("gamma", "100")
+    # The toggle ran while the socket existed; the restore ran after unlink.
+    assert hyprsunset.socket_seen[:4] == [True] * 4
+    assert hyprsunset.socket_seen[-2:] == [False, False]
+    assert not path.exists()

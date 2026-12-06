@@ -103,6 +103,17 @@ and restores daytime lighting when the next `Wake up` event starts.
 Set `calendar.wind_down_titles` and `calendar.wake_titles` for custom event names. See the
 [bedtime lighting setup](docs/install.md#bedtime-lighting).
 
+The companion also offers a manual night light for desktop shells. It warms
+the color temperature only, works during the day, yields to the calendar
+presets, and turns itself off at the next lighting phase change:
+
+```bash
+focus-display status --json
+focus-display night-light toggle   # or: on, off
+```
+
+See [manual night light](docs/install.md#manual-night-light-for-desktop-shells).
+
 ## Tests
 
 ```bash

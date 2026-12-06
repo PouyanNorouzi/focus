@@ -5,19 +5,51 @@ import json
 import os
 import re
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import ipc
 from .ipc import DEFAULT_SOCKET, request
 
 POLL_SECONDS = 15
 TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
+NIGHT_LIGHT_TEMPERATURE = 4000
+# Keep a control request well inside the client's 3 s timeout: wait at most
+# LOCK_WAIT for the lighting lock, then at most two hyprctl calls.
+HYPRCTL_TIMEOUT = 1
+LOCK_WAIT = 0.5
+ACTIONS = ("on", "off", "toggle")
+UNAVAILABLE = {
+    "available": False,
+    "phase": None,
+    "night_light": "off",
+    "temperature": None,
+}
+
+
+def effective(phase: str | None) -> str:
+    """Lighting treats an unknown phase as daytime."""
+    return phase if phase in TEMPERATURES else "day"
+
+
+def lighting(
+    phase: str | None, manual: bool, night_light: int
+) -> tuple[str, int | None]:
+    """Return the night light state and color temperature (None is neutral)."""
+    preset = effective(phase)
+    if preset != "day":
+        return preset, TEMPERATURES[preset]
+    return ("manual", night_light) if manual else ("off", None)
 
 
 @dataclass(frozen=True)
@@ -55,12 +87,14 @@ class Monitor:
         self.ddc("setvcp", "10", str(value))
 
 
-def command(*args: str) -> str:
-    result = subprocess.run(args, capture_output=True, text=True, timeout=4, check=True)
+def command(*args: str, timeout: float = 4) -> str:
+    result = subprocess.run(
+        args, capture_output=True, text=True, timeout=timeout, check=True
+    )
     return result.stdout.strip()
 
 
-def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int]]:
+def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int], int]:
     try:
         with path.open("rb") as handle:
             settings = tomllib.load(handle)
@@ -76,6 +110,9 @@ def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int]]:
         raise ValueError("brightness percentages must be integers from 1 to 100")
     if levels["bedtime"] > levels["wind_down"]:
         raise ValueError("bedtime brightness must be at most wind-down brightness")
+    night_light = settings.get("night_light_temperature", NIGHT_LIGHT_TEMPERATURE)
+    if type(night_light) is not int or not 1000 <= night_light <= 6500:
+        raise ValueError("night_light_temperature must be an integer from 1000 to 6500")
     monitors = []
     entries = settings.get("monitors", [])
     if not isinstance(entries, list):
@@ -92,27 +129,40 @@ def load_settings(path: Path) -> tuple[tuple[Monitor, ...], dict[str, int]]:
         monitors.append(Monitor(*(entry[field].strip() for field in fields)))
     if len(set(monitors)) != len(monitors):
         raise ValueError("duplicate monitor identity")
-    return tuple(monitors), levels
+    return tuple(monitors), levels, night_light
 
 
-def read_phase(socket: Path) -> str:
+def read_phase(path: Path) -> str | None:
+    """Return focusd's display phase, or None when it is unknown."""
     try:
-        reply = request(socket, {"command": "status"})
+        reply = request(path, {"command": "status"})
         phase = reply.get("display_phase")
-        if reply["ok"] and phase in ("wind_down", "bedtime"):
+        if reply["ok"] and phase in ("day", "wind_down", "bedtime"):
             return phase
     except (OSError, ValueError, RecursionError):
         pass
-    return "day"
+    return None
 
 
 class DisplayController:
     def __init__(
-        self, monitors: tuple[Monitor, ...], levels: dict[str, int], state_path: Path
+        self,
+        monitors: tuple[Monitor, ...],
+        levels: dict[str, int],
+        state_path: Path,
+        night_light: int = NIGHT_LIGHT_TEMPERATURE,
     ):
         self.monitors = monitors
         self.levels = levels
         self.state_path = state_path
+        self.night_light_temperature = night_light
+        # Manual night light lives in memory only and never survives a restart.
+        self.phase: str | None = None
+        self.manual = False
+        self.hardware = False
+        # Serializes phase, manual and Hyprsunset writes between the poll loop
+        # and the control socket thread. DDC calls run outside it.
+        self.lock = threading.Lock()
         try:
             self.saved = json.loads(state_path.read_text())
         except FileNotFoundError:
@@ -163,32 +213,256 @@ class DisplayController:
             print(f"focus-display: {message}", file=sys.stderr)
             self.failures.add(key)
 
-    def apply(self, phase: str) -> None:
+    def apply(self, phase: str | None) -> None:
         hardware = False
         for monitor in self.monitors:
             try:
-                hardware |= self.reconcile_monitor(monitor, phase)
+                hardware |= self.reconcile_monitor(monitor, effective(phase))
             except (OSError, ValueError, subprocess.SubprocessError):
                 self.report(
                     monitor.key, f"brightness control unavailable for {monitor.model}"
                 )
             else:
                 self.failures.discard(monitor.key)
+        with self.lock:
+            # Any change of lighting phase ends manual night light, so the day
+            # after a wake event starts neutral. An unknown phase counts as day.
+            if effective(phase) != effective(self.phase):
+                self.manual = False
+            self.phase = phase
+            self.hardware = hardware
+            self.apply_color()
 
+    def apply_color(self, manual: bool | None = None) -> bool:
+        """Write Hyprsunset settings. Call with the lock held."""
+        if manual is None:
+            manual = self.manual
+        _, temperature = lighting(self.phase, manual, self.night_light_temperature)
         color = (
-            ("identity",)
-            if phase == "day"
-            else ("temperature", str(TEMPERATURES[phase]))
+            ("identity",) if temperature is None else ("temperature", str(temperature))
         )
-        gamma = 100 if hardware else FALLBACK_GAMMA[phase]
+        gamma = 100 if self.hardware else FALLBACK_GAMMA[effective(self.phase)]
         try:
-            for args in (color, ("gamma", str(gamma))):
-                if command("hyprctl", "hyprsunset", *args) != "ok":
+            # Gamma first: a manual change never changes gamma, so if either
+            # call fails the screen keeps its previous color temperature.
+            for args in (("gamma", str(gamma)), color):
+                reply = command("hyprctl", "hyprsunset", *args, timeout=HYPRCTL_TIMEOUT)
+                if reply != "ok":
                     raise ValueError("hyprsunset rejected display settings")
         except (OSError, ValueError, subprocess.SubprocessError):
             self.report("hyprsunset", "Hyprsunset control unavailable")
-        else:
-            self.failures.discard("hyprsunset")
+            return False
+        self.failures.discard("hyprsunset")
+        return True
+
+    def status(self) -> dict:
+        # Read without the lock so status never waits on a Hyprsunset write.
+        phase, manual = self.phase, self.manual
+        night_light, temperature = lighting(phase, manual, self.night_light_temperature)
+        return {
+            "available": "hyprsunset" not in self.failures,
+            "phase": phase,
+            "night_light": night_light,
+            "temperature": temperature,
+        }
+
+    def night_light(self, action: str) -> dict:
+        """Change manual night light now. On any error nothing is changed."""
+        if not self.lock.acquire(timeout=LOCK_WAIT):
+            return {"ok": False, "error": "busy", "status": self.status()}
+        try:
+            if effective(self.phase) != "day":
+                error = "calendar_preset"
+            else:
+                manual = not self.manual if action == "toggle" else action == "on"
+                # Record the change only once Hyprsunset has accepted it, so
+                # status never shows a state that was not applied.
+                if self.apply_color(manual):
+                    self.manual = manual
+                    return {"ok": True, "status": self.status()}
+                error = "hyprsunset_unavailable"
+            return {"ok": False, "error": error, "status": self.status()}
+        finally:
+            self.lock.release()
+
+
+# User-level control socket. It accepts only status and night_light requests
+# from the same user and never touches focusd or its root socket.
+
+
+def default_control() -> Path | None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime) / "focus/display.sock" if runtime else None
+
+
+def open_control(path: Path) -> socket.socket:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.exists() or path.is_symlink():
+        if not stat.S_ISSOCK(path.lstat().st_mode):
+            raise OSError(f"{path} exists and is not a socket")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            try:
+                probe.connect(str(path))
+            except ConnectionRefusedError:
+                path.unlink()
+            else:
+                raise OSError("another focus-display is already running")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(str(path))
+        path.chmod(0o600)
+        server.listen(4)
+        server.settimeout(1)
+    except OSError:
+        server.close()
+        raise
+    return server
+
+
+def dispatch(line: bytes, controller: DisplayController) -> dict:
+    try:
+        payload = json.loads(line) if len(line) <= ipc.REQUEST_LIMIT else None
+    except (ValueError, RecursionError):
+        payload = None
+    if payload == {"command": "status"}:
+        return {"ok": True, "status": controller.status()}
+    if (
+        isinstance(payload, dict)
+        and payload.keys() == {"command", "action"}
+        and payload["command"] == "night_light"
+        and payload["action"] in ACTIONS
+    ):
+        return controller.night_light(payload["action"])
+    return {"ok": False, "error": "unsupported_request"}
+
+
+def handle(conn: socket.socket, controller: DisplayController) -> None:
+    conn.settimeout(ipc.SERVER_TIMEOUT)
+    try:
+        if ipc.peer_uid(conn) != os.getuid():
+            return
+        with conn.makefile("rb") as stream:
+            line = stream.readline(ipc.REQUEST_LIMIT + 1)
+        conn.sendall(ipc.encode(dispatch(line, controller)))
+    except OSError:
+        pass
+
+
+def serve(
+    server: socket.socket,
+    controller: DisplayController,
+    stopping: Callable[[], bool],
+) -> None:
+    """Answer control requests on their own thread until stopping."""
+    while not stopping():
+        try:
+            conn, _ = server.accept()
+        except TimeoutError:
+            continue
+        except OSError as exc:
+            # Never let a socket error end the companion and reset lighting.
+            controller.report("control", f"control socket error: {exc}")
+            time.sleep(1)
+            continue
+        controller.failures.discard("control")
+        with conn:
+            handle(conn, controller)
+
+
+def ask(path: Path | None, payload: dict) -> dict | None:
+    """Return the companion's reply, or None if it is unreachable."""
+    if path is None:
+        return None
+    try:
+        reply = request(path, payload)
+    except (OSError, ValueError, RecursionError):
+        return None
+    status = reply.get("status")
+    if not isinstance(status, dict) or status.keys() != UNAVAILABLE.keys():
+        return None
+    return reply
+
+
+def describe(status: dict) -> str:
+    line = f"night light {status['night_light']}"
+    if status["temperature"] is not None:
+        line += f" at {status['temperature']} K"
+    line += f", phase {status['phase'] or 'unknown'}"
+    if not status["available"]:
+        line += " (unavailable)"
+    return line
+
+
+def show_status(path: Path | None, as_json: bool) -> int:
+    reply = ask(path, {"command": "status"})
+    status = reply["status"] if reply else UNAVAILABLE
+    print(json.dumps(status) if as_json else describe(status))
+    return 0
+
+
+REFUSALS = {
+    "calendar_preset": "calendar lighting is active; night light follows it",
+    "hyprsunset_unavailable": "Hyprsunset is unavailable; night light unchanged",
+    "busy": "companion is busy; night light unchanged",
+}
+
+
+def set_night_light(path: Path | None, action: str) -> int:
+    """Exit 0 on success, 1 if unreachable, 2 during a preset, 3 if unchanged."""
+    reply = ask(path, {"command": "night_light", "action": action})
+    if reply is None:
+        print(json.dumps(UNAVAILABLE))
+        print("focus-display: companion unavailable", file=sys.stderr)
+        return 1
+    print(json.dumps(reply["status"]))
+    if reply["ok"]:
+        return 0
+    error = reply.get("error")
+    message = REFUSALS.get(error, "request refused; night light unchanged")
+    print(f"focus-display: {message}", file=sys.stderr)
+    return 2 if error == "calendar_preset" else 3
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        monitors, levels, night_light = load_settings(args.config)
+        controller = DisplayController(monitors, levels, args.state, night_light)
+        if args.control is None:
+            raise ValueError("XDG_RUNTIME_DIR is not set; pass --control")
+        server = open_control(args.control)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"focus-display: {exc}", file=sys.stderr)
+        return 1
+
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    worker = threading.Thread(
+        target=serve, args=(server, controller, lambda: stopping), daemon=True
+    )
+    worker.start()
+    try:
+        while not stopping:
+            controller.apply(read_phase(args.socket))
+            for _ in range(POLL_SECONDS):
+                if stopping:
+                    break
+                time.sleep(1)
+    finally:
+        stopping = True
+        # Remove the path while this socket still answers, so a companion
+        # starting now cannot have its new socket deleted by this one.
+        args.control.unlink(missing_ok=True)
+        worker.join()
+        server.close()
+        controller.manual = False
+        controller.apply("day")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -202,34 +476,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--state", type=Path, default=state_home / "focus/brightness.json"
     )
+    parser.add_argument("--control", type=Path, default=default_control())
+    commands = parser.add_subparsers(dest="action")
+    status = commands.add_parser("status", help="show the night light state")
+    status.add_argument("--json", action="store_true")
+    night_light = commands.add_parser("night-light", help="change manual night light")
+    night_light.add_argument("mode", choices=ACTIONS)
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run within the unprivileged Hyprland session")
-    try:
-        monitors, levels = load_settings(args.config)
-        controller = DisplayController(monitors, levels, args.state)
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"focus-display: {exc}", file=sys.stderr)
-        return 1
-
-    stopping = False
-
-    def stop(*_):
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    try:
-        while not stopping:
-            controller.apply(read_phase(args.socket))
-            for _ in range(POLL_SECONDS):
-                if stopping:
-                    break
-                time.sleep(1)
-    finally:
-        controller.apply("day")
-    return 0
+    if args.action == "status":
+        return show_status(args.control, args.json)
+    if args.action == "night-light":
+        return set_night_light(args.control, args.mode)
+    return run(args)
 
 
 if __name__ == "__main__":

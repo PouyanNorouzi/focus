@@ -75,6 +75,27 @@ optionally dims configured monitors through DDC/CI. It records and restores
 each monitor's pre-wind-down brightness. See the
 [activation and rollback instructions](install.md#bedtime-lighting).
 
+The companion is the only program that writes Hyprsunset temperature, gamma
+and DDC brightness. Desktop shells show and change night light through it and
+never call `hyprctl hyprsunset` themselves. It serves a user socket at
+`$XDG_RUNTIME_DIR/focus/display.sock` (mode 0600, same-user peers only) that
+accepts only a status request and a manual night light request (`on`, `off`
+or `toggle`). This socket is separate from focusd's root socket, which still
+accepts only `status`, `override youtube` and `on`.
+
+Manual night light precedence:
+- During daytime (including while focusd or its calendar is unavailable),
+  manual night light can be turned on and off freely. It sets only the color
+  temperature (`night_light_temperature`, default 4000 K). It never changes
+  gamma or DDC brightness.
+- During wind-down and bedtime the calendar preset wins. Manual requests are
+  refused and status reports the preset.
+- Manual night light turns itself off at the next change of lighting phase,
+  so the day after a `Wake up` event starts neutral. On a night with no
+  wind-down event it stays on until the next phase change.
+- Manual state is in memory only. A companion stop restores neutral lighting,
+  and a restart starts with manual night light off.
+
 ## Calls made without Pouyan (change any of these)
 - Python for the service. It fits his existing tooling; use an iCal library that handles recurring events.
 - Matching by event title keywords, because iCal has no colors.

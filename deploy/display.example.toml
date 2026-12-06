@@ -2,6 +2,10 @@
 wind_down_percent = 80
 bedtime_percent = 40
 
+# Color temperature in kelvin for manual night light during the day.
+# Manual night light changes only the temperature, never brightness or gamma.
+# night_light_temperature = 4000
+
 # Copy the identifiers from ddcutil detect.
 # [[monitors]]
 # manufacturer = "DEL"

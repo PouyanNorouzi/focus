@@ -107,7 +107,7 @@ def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
     async def unavailable(*_):
         return None
 
-    def command(*args):
+    def command(*args, timeout=None):
         commands.append(args)
         return "ok"
 
@@ -140,8 +140,8 @@ def test_cached_bedtime_controls_display_through_status(paths, monkeypatch):
                 phase = await asyncio.to_thread(display.read_phase, service.socket)
                 controller.apply(phase)
                 assert commands[-2:] == [
-                    ("hyprctl", "hyprsunset", *color),
                     ("hyprctl", "hyprsunset", "gamma", gamma),
+                    ("hyprctl", "hyprsunset", *color),
                 ]
                 assert hosts.read_text() == ORIGINAL
         finally:

@@ -273,3 +273,53 @@ is disconnected, reconnect it and let the companion reconcile during daytime
 before removing its configuration. Saved brightness is kept in
 `${XDG_STATE_HOME:-$HOME/.local/state}/focus/brightness.json` until restored.
 Restore the backed-up Hyprsunset config and restart Hyprsunset.
+
+### Manual night light for desktop shells
+
+Set the manual temperature in `~/.config/focus/display.toml` with
+`night_light_temperature = 4000` (an integer from 1000 to 6500, default
+4000). Manual night light changes only the color temperature.
+
+After the updated package is deployed, install the companion's command
+wrapper alongside `focus` (review [the wrapper](../deploy/focus-display)
+first):
+
+```sh
+sudo install -o root -g root -m 0755 deploy/focus-display /usr/local/bin/focus-display
+```
+
+A desktop shell polls the status and sends toggles. It must never call
+`hyprctl hyprsunset` itself.
+
+```sh
+/usr/local/bin/focus-display status --json
+/usr/local/bin/focus-display night-light toggle   # or: on, off
+```
+
+`status --json` always exits 0 and prints one line:
+
+```json
+{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000}
+```
+
+- `available` is false when the companion is not running or Hyprsunset is
+  unreachable.
+- `phase` is `day`, `wind_down`, `bedtime`, or null when focusd or its
+  calendar data is unavailable.
+- `night_light` is `off`, `manual`, `wind_down`, or `bedtime`.
+- `temperature` is the applied Kelvin value, or null when neutral.
+
+`night-light` applies the change before replying and prints the resulting
+status JSON. Exit codes:
+
+- 0: applied.
+- 1: the companion is unreachable (the unavailable status is printed).
+- 2: refused because a calendar preset is active.
+- 3: not applied because Hyprsunset is unavailable or the companion is busy.
+
+On 2 and 3 night light was not changed, so a retry is safe. The companion answers
+requests on their own thread, so a slow calendar or DDC poll doesn't delay
+them.
+The companion listens on `$XDG_RUNTIME_DIR/focus/display.sock`. Pass
+`--control PATH` before the subcommand to use another socket during
+development.
