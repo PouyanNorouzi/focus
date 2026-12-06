@@ -147,6 +147,26 @@ def read_phase(path: Path) -> str | None:
     return None
 
 
+def load_saved(path: Path) -> dict[str, int]:
+    """Return saved brightness. A corrupt file is moved aside, not fatal."""
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except ValueError:  # Invalid JSON or not UTF-8.
+        saved = None
+    if isinstance(saved, dict) and all(
+        type(value) is int and value >= 0 for value in saved.values()
+    ):
+        return saved
+    # Refusing to start would leave dimmed monitors dimmed and the control
+    # socket unserved, so keep the file for inspection and start empty.
+    aside = path.with_name(path.name + ".invalid")
+    path.replace(aside)
+    print(f"focus-display: invalid saved brightness moved to {aside}", file=sys.stderr)
+    return {}
+
+
 class DisplayController:
     def __init__(
         self,
@@ -167,14 +187,7 @@ class DisplayController:
         # Serializes phase, manual and Hyprsunset writes between the poll loop
         # and the control socket thread. DDC calls run outside it.
         self.lock = threading.Lock()
-        try:
-            self.saved = json.loads(state_path.read_text())
-        except FileNotFoundError:
-            self.saved = {}
-        if not isinstance(self.saved, dict) or any(
-            type(value) is not int or value < 0 for value in self.saved.values()
-        ):
-            raise ValueError("invalid saved brightness")
+        self.saved = load_saved(state_path)
         self.failures: set[str] = set()
 
     def save(self, values: dict[str, int]) -> None:

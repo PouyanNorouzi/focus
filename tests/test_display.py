@@ -115,6 +115,37 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{bad",
+        b"\xff\xfe",
+        b"[1, 2]",
+        b'{"k": -1}',
+        b'{"k": "50"}',
+        b'{"k": true}',
+        b'{"k": 1.5}',
+    ],
+)
+def test_corrupt_saved_brightness_is_moved_aside(tmp_path, capsys, content):
+    state = tmp_path / "brightness.json"
+    state.write_bytes(content)
+    old = tmp_path / "brightness.json.invalid"
+    old.write_text("an older invalid file")
+    levels = {"wind_down": 80, "bedtime": 40}
+
+    lights = display.DisplayController((), levels, state)
+
+    assert lights.saved == {}
+    assert not state.exists()
+    assert old.read_bytes() == content
+    assert f"invalid saved brightness moved to {old}" in capsys.readouterr().err
+    # A later save starts a fresh, valid file.
+    lights.save({"k": 50})
+    assert display.DisplayController((), levels, state).saved == {"k": 50}
+    assert not capsys.readouterr().err
+
+
 def test_wind_down_without_matching_wake_returns_to_day():
     start = datetime(2026, 12, 4, 23, tzinfo=UTC)
     end = start + timedelta(minutes=45)
