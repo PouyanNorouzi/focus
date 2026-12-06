@@ -15,7 +15,7 @@
 - Locking blocks: job search, French, project, workout. Everything else is open. If blocks overlap, any locking block wins. Ignore the Work calendar.
 - Only YouTube is overridable. Every other blocked site and app is hard-locked for the whole block. The override opens YouTube only, and ends at the block's end or after 30 minutes, whichever is first.
 - Override friction: a 5 minute wait plus a typed reason, logged to a file. Make these numbers config values.
-- There is no command that lowers a hard-lock. The socket accepts only `status`, `override youtube` and `on`. No manual off during a calendar lock. Stopping the service with root is the emergency exit.
+- There is no command that lowers a hard-lock. The socket accepts only `status`, `override youtube` and `on`. No manual off during a calendar lock. Stopping the service with root is the emergency exit. With the optional stop guard (`deploy/focusd.service.d/60-stop-guard.conf`) installed, a direct stop is refused even under sudo: suspend the drop-in, reload systemd, then stop (`docs/install.md#emergency-stop-and-maintenance`). No script, command or socket request may do these steps for the user.
 - Blocking sites: edit only the lines between marker comments that `focusd` owns in the hosts file. List every YouTube variant by hand (hosts files have no wildcards). Blocking apps: stop Steam and Lutris and the games they launch while locked. No other launchers.
 - Never block nytimes.com. NYT games are handled by LeechBlock in the browser.
 - Failure behavior: if the calendar fetch fails, use the last good copy; if there is nothing cached, stay open. On service start or stop, reconcile the hosts file so a crash never leaves stale entries.
