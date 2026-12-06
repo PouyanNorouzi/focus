@@ -1,5 +1,23 @@
 #!/bin/sh
+# Update an existing root-owned focus install from this checkout.
+# Run as the desktop user. Only the root-owned steps use sudo.
+# See docs/install.md#update-an-existing-install.
 set -eu
+
+if [ "$(id -u)" -eq 0 ]; then
+    echo "update-focus: run as your desktop user, not root" >&2
+    exit 1
+fi
+
+# The stop guard refuses a restart. Check before changing anything so focusd
+# never keeps running old code next to a new package.
+guard=$(systemctl show focusd.service -p RefuseManualStop --value)
+if [ "$guard" = yes ]; then
+    echo "update-focus: the focusd stop guard is active." >&2
+    echo "Suspend it first (docs/install.md#emergency-stop-and-maintenance)," >&2
+    echo "then rerun this script and restore the guard." >&2
+    exit 1
+fi
 
 cd "$(dirname -- "$0")/.."
 
@@ -8,6 +26,21 @@ trap 'rm -rf -- "$stage"' EXIT
 
 /usr/bin/python -I -m pip --isolated wheel \
     --no-index --no-deps --no-build-isolation --wheel-dir "$stage" .
+wheel=$(echo "$stage"/focus-*.whl)
 
 sudo /opt/focus/venv/bin/python -I -m pip --isolated install \
-    --no-index --no-deps --force-reinstall "$stage"/focus-*.whl
+    --no-index --no-deps --force-reinstall "$wheel"
+sudo /opt/focus/venv/bin/python -I -m pip check
+# Post-stop cleanup runs from this copy, so it must match the package.
+sudo install -o root -g root -m 0600 "$wheel" /opt/focus/recovery.whl
+sudo install -o root -g root -m 0755 deploy/focusd-cleanup /opt/focus/focusd-cleanup
+sudo install -o root -g root -m 0755 deploy/focus /usr/local/bin/focus
+sudo install -o root -g root -m 0755 deploy/focus-display /usr/local/bin/focus-display
+
+# try-restart leaves a stopped unit stopped, and fails for a missing one.
+if [ "$(systemctl show focusd.service -p LoadState --value)" = loaded ]; then
+    sudo systemctl try-restart focusd.service
+fi
+if [ "$(systemctl --user show focus-display.service -p LoadState --value)" = loaded ]; then
+    systemctl --user try-restart focus-display.service
+fi

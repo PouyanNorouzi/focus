@@ -1,7 +1,9 @@
 # Install focusd on Arch Linux
 
 Review [the unit](../deploy/focusd.service), [the CLI wrapper](../deploy/focus),
+[the display wrapper](../deploy/focus-display),
 [the cleanup entry point](../focus/recovery.py),
+[the update script](../deploy/update-focus),
 and the root-facing paths in [the daemon](../focus/daemon.py),
 [configuration loader](../focus/config.py), and [hosts writer](../focus/hosts.py)
 before running privileged commands. The daemon and calendar helper run as root.
@@ -54,6 +56,7 @@ sudo /opt/focus/venv/bin/python -I -m pip check
 sudo install -o root -g root -m 0600 "$focus_stage/recovery.whl" /opt/focus/recovery.whl
 sudo install -o root -g root -m 0755 deploy/focusd-cleanup /opt/focus/focusd-cleanup
 sudo install -o root -g root -m 0755 deploy/focus /usr/local/bin/focus
+sudo install -o root -g root -m 0755 deploy/focus-display /usr/local/bin/focus-display
 sudo install -o root -g root -m 0644 deploy/focusd.service /etc/systemd/system/focusd.service
 sudo install -o root -g root -m 0644 /etc/hosts /etc/focus/hosts.stage
 sudo install -o root -g root -m 0600 focus/config.example.toml /etc/focus/staging.toml
@@ -202,6 +205,54 @@ restore it after this test. Then run
 `sudo systemctl enable --now focusd.service` and verify the service, CLI, and
 hosts state after an approved reboot.
 
+## Update an existing install
+
+Review the changes first. Then run the update script from the repository root
+as your desktop user, not with sudo. It asks for sudo only for the root-owned
+steps:
+
+```sh
+deploy/update-focus
+```
+
+The script:
+
+1. Builds a wheel from the checkout with the system Python.
+2. Reinstalls it into `/opt/focus/venv` and runs `pip check`.
+3. Copies the same wheel to `/opt/focus/recovery.whl` (root-owned, 0600), so
+   cleanup after a stop matches the installed package.
+4. Reinstalls `/opt/focus/focusd-cleanup`, `/usr/local/bin/focus` and
+   `/usr/local/bin/focus-display` (root-owned, 0755).
+5. Restarts focusd with `sudo systemctl try-restart focusd.service`, and the
+   companion with `systemctl --user try-restart focus-display.service` as you.
+   A stopped service stays stopped. A unit that isn't installed is skipped.
+
+The restart briefly lifts an active lock: cleanup removes the managed block,
+and the new daemon puts it back from the cached calendar within seconds.
+The script doesn't install unit files, drop-ins or configuration. If those
+changed, review and install them by hand and run `sudo systemctl daemon-reload`.
+
+The stop guard refuses the restart, so the script checks for the guard first
+and exits without changing anything while it is active. With the guard
+enabled, suspend it as in the
+[maintenance procedure](#emergency-stop-and-maintenance) but leave the service
+running, run the update, and restore the guard:
+
+```sh
+sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf \
+  /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled
+sudo systemctl daemon-reload
+deploy/update-focus
+sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled \
+  /etc/systemd/system/focusd.service.d/60-stop-guard.conf
+sudo systemctl daemon-reload
+systemctl show focusd.service -p RefuseManualStop -p Restart
+```
+
+Expect `RefuseManualStop=yes` and `Restart=always`, then check
+`/usr/local/bin/focus status`. If the service was stopped for maintenance,
+the update leaves it stopped. Start it after restoring the guard.
+
 ## Arch Python upgrades
 
 If the stop guard is enabled, use the
@@ -246,7 +297,8 @@ availability, gamma stays neutral while any monitor is controlled in hardware.
 
 After review and approval to activate the integration:
 
-1. Deploy the updated Focus package using the update steps above.
+1. Deploy the updated Focus package with the
+   [update script](#update-an-existing-install).
 2. Back up `~/.config/hypr/hyprsunset.conf`. Replace its fixed-hour profiles
    with a single neutral profile so they don't override the calendar.
 
@@ -280,13 +332,9 @@ Set the manual temperature in `~/.config/focus/display.toml` with
 `night_light_temperature = 4000` (an integer from 1000 to 6500, default
 4000). Manual night light changes only the color temperature.
 
-After the updated package is deployed, install the companion's command
-wrapper alongside `focus` (review [the wrapper](../deploy/focus-display)
-first):
-
-```sh
-sudo install -o root -g root -m 0755 deploy/focus-display /usr/local/bin/focus-display
-```
+The install steps and the [update script](#update-an-existing-install) put
+the companion's command wrapper at `/usr/local/bin/focus-display`, next to
+`focus` (review [the wrapper](../deploy/focus-display)).
 
 A desktop shell polls the status and sends toggles. It must never call
 `hyprctl hyprsunset` itself.
