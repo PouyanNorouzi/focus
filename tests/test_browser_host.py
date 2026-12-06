@@ -12,7 +12,10 @@ import pytest
 @pytest.mark.parametrize(
     ("reply", "blocked"),
     [
-        ({"ok": True, "blocked_hosts": ["youtube.com", "x.com"]}, ["youtube.com", "x.com"]),
+        (
+            {"ok": True, "blocked_hosts": ["youtube.com", "x.com"]},
+            ["youtube.com", "x.com"],
+        ),
         ({"ok": True, "blocked_hosts": []}, []),
         ({"ok": True, "locked": True}, None),
         ({"ok": True, "blocked_hosts": "youtube.com"}, None),
