@@ -12,13 +12,20 @@ bedtime_percent = 40
 # Each ddcutil call costs a few tenths of a second of CPU.
 # ddc_check_minutes = 5
 
-# Copy the identifiers from ddcutil detect.
+# Seconds between brightness reads of monitors with an output (5 to 300), so
+# desktop shells see changes made with the monitor's buttons. Reads only.
+# brightness_read_seconds = 30
+
+# Copy the identifiers from ddcutil detect. The optional output (the Hyprland
+# name from its DRM connector line) lets desktop shells show and set it.
 # [[monitors]]
 # manufacturer = "DEL"
 # model = "AW2725DM"
 # serial = "your-monitor-serial"
+# output = "DP-1"
 
 # [[monitors]]
 # manufacturer = "AUS"
 # model = "ASUS VZ24EHE"
 # serial = "your-monitor-serial"
+# output = "HDMI-A-1"

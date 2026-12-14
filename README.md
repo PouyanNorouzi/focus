@@ -113,9 +113,11 @@ presets, and turns itself off at the next lighting phase change:
 ```bash
 focus-display status --json
 focus-display night-light toggle   # or: on, off
+focus-display brightness DP-1 45   # DDC brightness of one output, in percent
 ```
 
-See [manual night light](docs/install.md#manual-night-light-for-desktop-shells).
+See [manual night light](docs/install.md#manual-night-light-for-desktop-shells)
+and [DDC brightness](docs/install.md#ddc-brightness-for-desktop-shells).
 
 ## Tests
 

@@ -79,12 +79,25 @@ night therefore doesn't flash daytime lighting. See the
 [activation and rollback instructions](install.md#bedtime-lighting).
 
 The companion is the only program that writes Hyprsunset temperature, gamma
-and DDC brightness. Desktop shells show and change night light through it and
-never call `hyprctl hyprsunset` themselves. It serves a user socket at
+and DDC brightness. Desktop shells show and change night light and monitor
+brightness through it and never call `hyprctl hyprsunset` or `ddcutil`
+themselves. It serves a user socket at
 `$XDG_RUNTIME_DIR/focus/display.sock` (mode 0600, same-user peers only) that
-accepts only a status request and a manual night light request (`on`, `off`
-or `toggle`). This socket is separate from focusd's root socket, which still
-accepts only `status`, `override youtube` and `on`.
+accepts only a status request, a manual night light request (`on`, `off`
+or `toggle`) and a brightness request (an output name and a percent). This
+socket is separate from focusd's root socket, which still accepts only
+`status`, `override youtube` and `on`.
+
+Shell brightness precedence:
+- Monitors with a configured output name are read every
+  `brightness_read_seconds` (default 30), so shells see changes made with the
+  monitor's buttons. Reads never correct anything.
+- By day a shell may set any brightness. It replaces a saved brightness that
+  has not been restored yet.
+- During wind-down and bedtime the preset wins, but a shell may dim further:
+  values up to the preset level are applied and kept until the next change of
+  lighting phase; higher values are refused. Like manual night light, this
+  setting is in memory only.
 
 Manual night light precedence:
 - During daytime (including while focusd or its calendar is unavailable),
