@@ -53,10 +53,22 @@ For testing, point the native manifest at an executable wrapper that runs
    using the development socket. In each profile check an already-playing
    YouTube tab, an open tab on another blocked site, a new navigation, a
    nytimes.com tab (never blocked), and the pending and active override.
-3. Build a package with `web-ext build --source-dir browser/zen`. Submit
-   the reviewed package for unlisted signing using Mozilla's Add-on
-   Developer Hub. Bump `version` in `manifest.json` for each submission.
-   Keep the add-on ID: the native manifest allows only that ID. Use **Install Add-on From File** in `about:addons` in
+3. Bump `version` in `manifest.json` for each submission, and keep the
+   add-on ID: the native manifest allows only that ID. Sign the reviewed
+   add-on for the unlisted channel with your addons.mozilla.org API key.
+   Set the key in the environment so it stays out of the command line and
+   shell history:
+
+   ```sh
+   export WEB_EXT_API_KEY=...      # JWT issuer
+   export WEB_EXT_API_SECRET=...   # JWT secret
+   web-ext sign --source-dir browser/zen --channel unlisted
+   ```
+
+   It uploads the add-on, waits for signing (usually a minute or two) and
+   saves the signed XPI in `web-ext-artifacts/`. It may update
+   `browser/zen/.amo-upload-uuid`, which lets an interrupted upload resume;
+   commit that change. Use **Install Add-on From File** in `about:addons` in
    each profile to install the signed XPI. Restart Zen and test again.
 
 Temporary add-ons are removed on browser restart. To remove the companion,
