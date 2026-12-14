@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Focus Blocker",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Show the Focus block page in Zen for the sites focusd blocks.",
   "browser_specific_settings": {
     "gecko": {

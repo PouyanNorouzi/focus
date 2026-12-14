@@ -13,7 +13,8 @@ async function refresh() {
   try {
     state = await browser.runtime.sendMessage({ type: "state", url: original });
   } catch {
-    // A disabled or disconnected companion should allow a retry.
+    // Unknown: keep the page. Reopening could load a blocked site from the
+    // browser's own DNS cache during a lock.
   }
   if (state === "blocked") {
     statusText.textContent = "Blocked during your focus session.";
@@ -22,7 +23,7 @@ async function refresh() {
   } else {
     statusText.textContent = "Focus status is unavailable.";
   }
-  reopen.hidden = !original || state === "blocked";
+  reopen.hidden = !original || state !== "allowed";
 }
 
 reopen.addEventListener("click", async () => {

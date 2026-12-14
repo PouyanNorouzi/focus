@@ -97,3 +97,27 @@ test("a restored tab is blocked even without a new network request", async () =>
   assert.equal(updates.length, 2);
   assert.equal(original(updates[1]), youtube);
 });
+
+async function blockPage(reply) {
+  const elements = {};
+  const document = {
+    getElementById: (id) => (elements[id] ??= { textContent: "", hidden: true, addEventListener() {} }),
+  };
+  const location = { search: "?" + new URLSearchParams({ url: youtube }), replace() {} };
+  const browser = { runtime: { sendMessage: async () => reply() } };
+  const context = vm.createContext({
+    browser, document, location, URL, URLSearchParams, setInterval: () => 1,
+  });
+  for (const file of ["sites.js", "blocked.js"]) {
+    vm.runInContext(fs.readFileSync("browser/zen/" + file, "utf8"), context);
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  return elements.reopen.hidden;
+}
+
+test("the block page offers Reopen only when the site is allowed", async () => {
+  assert.equal(await blockPage(() => "allowed"), false);
+  assert.equal(await blockPage(() => "blocked"), true);
+  assert.equal(await blockPage(() => "unavailable"), true);
+  assert.equal(await blockPage(() => { throw new Error("disconnected"); }), true);
+});
