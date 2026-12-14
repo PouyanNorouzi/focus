@@ -7,7 +7,8 @@ when the lock started are replaced too, which the hosts file alone cannot do.
 It adds no blocking of its own. Install the same add-on in Main and Focus.
 Both use one native messaging registration under your desktop account. When
 the override starts or the lock ends, click **Reopen page** on any tab you
-want back.
+want back. The button shows only once focus status says the site is allowed,
+not while the status is unavailable.
 
 ## Register the helper
 
