@@ -27,3 +27,4 @@ cache/
 .env
 .env.*
 config.toml
+web-ext-artifacts/
