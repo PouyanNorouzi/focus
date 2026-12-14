@@ -185,8 +185,11 @@ def read_phase(path: Path) -> str | None:
     return None
 
 
-def load_saved(path: Path) -> dict[str, int]:
-    """Return saved brightness. A corrupt file is moved aside, not fatal."""
+def load_saved(path: Path) -> dict[str, int] | None:
+    """Return saved brightness, or None if the file was corrupt.
+
+    A corrupt file is moved aside, not fatal.
+    """
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
@@ -202,7 +205,7 @@ def load_saved(path: Path) -> dict[str, int]:
     aside = path.with_name(path.name + ".invalid")
     path.replace(aside)
     print(f"focus-display: invalid saved brightness moved to {aside}", file=sys.stderr)
-    return {}
+    return None
 
 
 class DisplayController:
@@ -228,7 +231,13 @@ class DisplayController:
         # Serializes phase, manual and Hyprsunset writes between the poll loop
         # and the control socket thread. DDC calls run outside it.
         self.lock = threading.Lock()
-        self.saved = load_saved(state_path)
+        saved = load_saved(state_path)
+        self.saved = saved or {}
+        # A corrupt state file may have held the daytime brightness of
+        # monitors that are dimmed now. Until the next day phase, a monitor
+        # with nothing saved is left alone instead of taking its current,
+        # possibly dimmed, level as its daytime brightness.
+        self.baseline_lost = saved is None
         self.failures: set[str] = set()
         # Per monitor: when DDC may next be used, and whether the last attempt
         # dimmed it in hardware. Only the poll thread uses these.
@@ -298,6 +307,8 @@ class DisplayController:
                     self.forget(key)
                 return False
 
+            if key not in self.saved and self.baseline_lost:
+                return False
             current, self.maximum[key] = monitor.brightness()
             self.current[key] = current
             if key not in self.saved:
@@ -420,6 +431,8 @@ class DisplayController:
                 self.report(key, f"brightness control unavailable for {monitor.model}")
             else:
                 self.failures.discard(key)
+        if effective(phase) == "day":
+            self.baseline_lost = False
         hardware = any(self.dimmed.get(monitor.key) for monitor in self.monitors)
         with self.lock:
             # Any change of lighting phase ends manual night light, so the day

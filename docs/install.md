@@ -344,9 +344,11 @@ is disconnected, reconnect it and let the companion reconcile during daytime
 before removing its configuration. Saved brightness is kept in
 `${XDG_STATE_HOME:-$HOME/.local/state}/focus/brightness.json` until restored.
 If that file is corrupt, the companion logs it, moves it to
-`brightness.json.invalid` and starts with nothing saved. Monitors that were
-dimmed then stay dimmed until you set their brightness by hand; the moved
-file still holds the old values.
+`brightness.json.invalid` and starts with nothing saved. Until the next
+daytime phase it leaves those monitors' brightness alone (gamma dims instead
+when no monitor is dimmed through DDC), so a dimmed level never becomes the
+daytime brightness. Monitors that were dimmed then stay dimmed until you set
+their brightness by hand; the moved file still holds the old values.
 Restore the backed-up Hyprsunset config and restart Hyprsunset.
 
 ### Manual night light for desktop shells
