@@ -735,3 +735,46 @@ def test_client_accepts_status_with_the_original_keys(monkeypatch, capsys):
     replies.append({"ok": True, "status": {"available": True}})
     assert display.show_status(path, as_json=True) == 0
     assert json.loads(capsys.readouterr().out) == display.UNAVAILABLE
+
+
+def test_corrupt_state_at_night_keeps_the_dimmed_level_out_of_saved(
+    tmp_path, monkeypatch, capsys
+):
+    monitor = display.Monitor("DEL", "One", "A")
+    brightness = [40]  # Already dimmed to bedtime when the companion restarts.
+    writes, compositor = [], []
+
+    def command(tool, *args, timeout=None):
+        if tool == "hyprctl":
+            compositor.append(args[1:])
+            return "ok"
+        if args[-2:] == ("getvcp", "10"):
+            return f"VCP 10 C {brightness[0]} 100"
+        brightness[0] = int(args[-1])
+        writes.append(brightness[0])
+        return ""
+
+    monkeypatch.setattr(display, "command", command)
+    state = tmp_path / "brightness.json"
+    state.write_text("{corrupt")
+    levels = {"wind_down": 80, "bedtime": 40}
+    clock = [0.0]
+    lights = display.DisplayController(
+        (monitor,), levels, state, clock=lambda: clock[0]
+    )
+    lights.apply("bedtime")
+    clock[0] += lights.ddc_interval
+    lights.apply("bedtime")
+    # The monitor is left alone and gamma dims instead.
+    assert writes == [] and not state.exists()
+    assert compositor[-2] == ("gamma", "40")
+
+    # Daytime clears the loss; the next night saves a real daytime level.
+    lights.apply("day")
+    brightness[0] = 90
+    lights.apply("wind_down")
+    assert writes == [72]
+    assert lights.saved == {monitor.key: 90}
+    lights.apply("day")
+    assert brightness[0] == 90
+    assert "invalid saved brightness" in capsys.readouterr().err
