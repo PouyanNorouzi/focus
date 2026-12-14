@@ -18,7 +18,9 @@ path = "/etc/hosts"
 wait_seconds = 300
 duration_seconds = 1800
 
-# Hosts files require each hostname to be listed explicitly.
+# Hosts files require each hostname to be listed explicitly. Every status
+# reply lists the blocked sites (subdomains of a listed site excluded), so
+# together they must stay under about 32 KiB of JSON, a few thousand names.
 [categories]
 youtube = [
     "youtube.com",

@@ -154,3 +154,16 @@ def test_config_drives_calendar_and_temporary_hosts(config_path, tmp_path):
     assert not state.locked
     apply(config.hosts_path, hosts_for(state.locked, categories=config.categories))
     assert hosts_path.read_text(encoding="utf-8") == original
+
+
+def test_blocklist_must_fit_in_a_status_reply(config_path):
+    def social(hosts):
+        listed = ", ".join(f'"{host}"' for host in hosts)
+        config_path.write_text(CALENDAR + f"[categories]\nsocial = [{listed}]\n")
+        return load_config(config_path, development=True)
+
+    # Subdomains of a listed site are not sent, so they don't count.
+    many = ["example.com"] + [f"s{n}.example.com" for n in range(3000)]
+    assert len(social(many).categories["social"]) == 3001
+    with pytest.raises(ConfigError, match="categories list too many sites"):
+        social([f"site-number-{n}.example" for n in range(3000)])

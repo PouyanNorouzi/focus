@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import tomllib
@@ -17,12 +18,17 @@ from .blocklist import (
     BLOCKED_HOSTS,
     OVERRIDABLE_CATEGORY,
     BlocklistError,
+    site_roots,
     validate_hosts,
 )
 from .calendar import DEFAULT_LOCK_KEYWORDS
+from .ipc import RESPONSE_LIMIT
 from .service_paths import ConfigError
 
 DEFAULT_CONFIG_PATH = Path("/etc/focus/config.toml")
+# Every status reply lists the blocked sites, and clients reject a reply over
+# RESPONSE_LIMIT. Half of it leaves room for the other fields.
+BLOCKED_HOSTS_BUDGET = RESPONSE_LIMIT // 2
 
 
 @dataclass(frozen=True)
@@ -144,6 +150,12 @@ def _categories(table: dict) -> Mapping[str, tuple[str, ...]]:
             raise ConfigError(f"{name} contains a hostname already in another category")
         seen.update(hosts)
         categories[category] = tuple(hosts)
+    roots = site_roots([host for hosts in categories.values() for host in hosts])
+    if len(json.dumps(roots)) > BLOCKED_HOSTS_BUDGET:
+        raise ConfigError(
+            "categories list too many sites to fit in a status reply; "
+            "list parent domains instead of each subdomain"
+        )
     return MappingProxyType(categories)
 
 
