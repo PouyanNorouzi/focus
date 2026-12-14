@@ -304,6 +304,14 @@ with the monitor's own buttons during wind-down or bedtime, or a monitor whose
 DDC comes back, is corrected up to that long after it happens. Stopping the
 companion restores saved brightness at once.
 
+To let a desktop shell show and set a monitor's brightness, add its Hyprland
+output name, such as `output = "DP-1"`, to that monitor's entry (the `DRM
+connector` line of `ddcutil detect --brief`, without the `card1-` prefix).
+Monitors with an output are also read every `brightness_read_seconds`
+(default 30, from 5 to 300), so a change made with the monitor's buttons shows
+up in the shell that long after it happens. These reads never correct
+anything.
+
 After review and approval to activate the integration:
 
 1. Deploy the updated Focus package with the
@@ -376,6 +384,43 @@ A desktop shell polls the status and sends toggles. It must never call
   DDC/CI call failed, so their brightness was not changed. It is empty when
   every monitor answers or the companion is unreachable. Shells should accept
   a status without it from an older companion, and ignore keys they don't know.
+- `brightness` maps each monitor with an `output` to
+  `{"percent": P, "limit": L}`, and is `{}` when the companion is unreachable.
+  `percent` is the current brightness from 0 to 100, or null while it is
+  unknown (not read yet, or the last DDC call failed). `limit` is the highest
+  percent a set may ask for: 100 by day, the preset level during wind-down and
+  bedtime, or null when no set is possible yet. Shells should accept a status
+  without `brightness` from an older companion.
+
+### DDC brightness for desktop shells
+
+The shell reads brightness from `status --json` (above) and sets it with:
+
+```sh
+/usr/local/bin/focus-display brightness DP-1 45   # output name, whole percent 0-100
+```
+
+It prints the resulting status JSON on one line. An accepted value is in
+that status at once; the companion writes it to the monitor within about a
+second and writes only the latest value when several arrive while one is in
+progress. Send at most one request every 300 ms per monitor. If the write
+fails, the monitor shows up in `ddc_unavailable` and its `percent` becomes
+null. Exit codes:
+
+- 0: accepted.
+- 1: the companion is unreachable (the unavailable status is printed).
+- 2: refused because a calendar preset is active and the value is above
+  `limit`.
+- 3: not accepted: the percent is not a whole number from 0 to 100 (nothing
+  is printed on stdout), no monitor has that output, its brightness is not
+  known yet, or the companion is busy. A retry is safe.
+
+During wind-down and bedtime the preset wins, as it does for night light, but
+a shell may dim further: any value up to `limit` is applied and kept until the
+next change of lighting phase. At the next phase (bedtime, or the wake event)
+the companion applies that phase's level, and the wake event restores each
+monitor's brightness from before wind-down. A value set by day replaces a
+saved brightness that the companion has not been able to restore yet.
 
 `night-light` applies the change before replying and prints the resulting
 status JSON. Exit codes:
