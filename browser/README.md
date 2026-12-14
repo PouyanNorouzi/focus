@@ -66,9 +66,9 @@ For testing, point the native manifest at an executable wrapper that runs
    ```
 
    It uploads the add-on, waits for signing (usually a minute or two) and
-   saves the signed XPI in `web-ext-artifacts/`. It may update
-   `browser/zen/.amo-upload-uuid`, which lets an interrupted upload resume;
-   commit that change. Use **Install Add-on From File** in `about:addons` in
+   saves the signed XPI in `web-ext-artifacts/`. It also writes
+   `browser/zen/.amo-upload-uuid`, a local cache that lets a rerun reuse an
+   interrupted upload; git ignores it. Use **Install Add-on From File** in `about:addons` in
    each profile to install the signed XPI. Restart Zen and test again.
 
 Temporary add-ons are removed on browser restart. To remove the companion,

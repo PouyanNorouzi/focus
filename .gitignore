@@ -28,3 +28,4 @@ cache/
 .env.*
 config.toml
 web-ext-artifacts/
+browser/zen/.amo-upload-uuid
