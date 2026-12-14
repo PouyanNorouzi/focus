@@ -2,7 +2,7 @@
 Description=Follow calendar bedtime in Hyprsunset and monitor brightness
 PartOf=graphical-session.target
 Wants=hyprsunset.service
-After=hyprsunset.service
+After=graphical-session.target hyprsunset.service
 ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
 
 [Service]
