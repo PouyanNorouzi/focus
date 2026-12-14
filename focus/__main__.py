@@ -15,6 +15,7 @@ WAYBAR_UNAVAILABLE = {
     "alt": "unavailable",
     "class": "unavailable",
     "tooltip": "Could not get status from focusd",
+    "title": None,
 }
 
 
@@ -47,7 +48,7 @@ def _format_status(reply: dict, *, twelve_hour: bool = False) -> str:
     return line
 
 
-def _format_waybar(reply: dict) -> dict[str, str]:
+def _format_waybar(reply: dict) -> dict[str, str | None]:
     locked, title = reply["locked"], reply["title"]
     youtube_open, errors = reply["youtube_open"], reply["errors"]
     if (
@@ -92,6 +93,10 @@ def _format_waybar(reply: dict) -> dict[str, str]:
         "alt": state,
         "class": state,
         "tooltip": _format_status(reply, twelve_hour=True),
+        # The focus block's title for other front ends. An open state's title
+        # is just whatever non-locking event is active, so only report it when
+        # locked.
+        "title": title if locked else None,
     }
 
 

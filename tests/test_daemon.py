@@ -268,7 +268,7 @@ def test_socket_requests_during_slow_calendar_fetch(paths, monkeypatch, capsys):
             assert exit_code == 0
             output = capsys.readouterr()
             status = json.loads(output.out)
-            assert status.keys() == {"text", "alt", "class", "tooltip"}
+            assert status.keys() == {"text", "alt", "class", "tooltip", "title"}
             assert status["alt"] == "locked"
             assert status["class"] == "locked"
             assert status["text"].startswith("Project until ")

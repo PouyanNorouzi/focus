@@ -103,7 +103,12 @@ def test_waybar_status(
     assert not output.err
     (line,) = output.out.splitlines()
     reply = json.loads(line)
-    assert reply.keys() == {"text", "alt", "class", "tooltip"}
+    assert reply.keys() == {"text", "alt", "class", "tooltip", "title"}
+    assert reply["title"] == (
+        changes.get("title", "Project <notes> & café")
+        if css_class == "locked"
+        else None
+    )
     assert reply["text"] == text
     assert reply["class"] == css_class
     assert reply["alt"] == css_class
@@ -142,4 +147,5 @@ def test_waybar_status_unavailable(monkeypatch, capsys, status_reply, failure):
         "alt": "unavailable",
         "class": "unavailable",
         "tooltip": "Could not get status from focusd",
+        "title": None,
     }

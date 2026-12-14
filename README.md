@@ -67,6 +67,9 @@ into your Waybar config. Add `"custom/focus"` before `"clock"` in
 `modules-right`. The module polls every 15 seconds and exposes the
 `locked`, `open`, and `unavailable` CSS classes on `#custom-focus`.
 
+The JSON also has a `title` field for other front ends: the current focus
+block's title while locked, otherwise `null`. Waybar ignores it.
+
 For a development daemon, set the module's `exec` to an absolute CLI path
 and pass the temporary socket before the `status` subcommand:
 
