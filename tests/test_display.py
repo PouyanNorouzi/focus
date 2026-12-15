@@ -752,6 +752,9 @@ class FakeDDC:
         self.maxima = {"A": 100, "B": 200}
         self.unavailable = set()
         self.calls = []
+        # One-shot (operation, callback) run during that DDC call, to stand in
+        # for a shell request arriving while the call is in progress.
+        self.during = None
 
     def __call__(self, tool, *args, timeout=None):
         if tool == "hyprctl":
@@ -759,6 +762,9 @@ class FakeDDC:
         serial = args[args.index("--sn") + 1]
         operation = "getvcp" if args[-2] == "getvcp" else "setvcp"
         self.calls.append((serial, operation))
+        if self.during and self.during[0] == operation:
+            callback, self.during = self.during[1], None
+            callback()
         if serial in self.unavailable:
             raise OSError("no DDC")
         if operation == "getvcp":
@@ -856,6 +862,55 @@ def test_brightness_is_read_on_schedule(tmp_path, ddc):
     assert status["brightness"]["HDMI-A-1"]["percent"] is None
     assert status["ddc_unavailable"] == ["Two"]
     assert all(call[1] == "getvcp" for call in ddc.calls)
+
+
+def test_set_during_read_is_kept(tmp_path, ddc):
+    clock = [1000.0]
+    lights = screens(tmp_path, clock)
+    lights.apply("day")
+    lights.refresh()
+
+    # A set accepted while the scheduled read runs stays in the status.
+    ddc.during = ("getvcp", lambda: lights.set_brightness("DP-1", 30))
+    clock[0] += 30
+    lights.refresh()
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 30
+    write_all(lights)
+    assert ddc.values["A"] == 30
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 30
+    # With nothing pending, reads show the monitor's level again.
+    ddc.values["A"] = 45
+    clock[0] += 30
+    lights.refresh()
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 45
+
+    # A failed read keeps it too, and is still reported.
+    ddc.unavailable.add("A")
+    ddc.during = ("getvcp", lambda: lights.set_brightness("DP-1", 60))
+    clock[0] += 30
+    lights.refresh()
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 60
+    assert lights.status()["ddc_unavailable"] == ["One"]
+    ddc.unavailable.clear()
+    write_all(lights)
+    assert ddc.values["A"] == 60
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 60
+    assert lights.status()["ddc_unavailable"] == []
+
+
+def test_set_during_dimming_is_kept(tmp_path, ddc):
+    lights = screens(tmp_path)
+    lights.apply("bedtime")
+    assert ddc.values["A"] == 20
+    # The monitor's buttons brightened it, so the next check dims it again,
+    # and a shell set arrives during that write.
+    ddc.values["A"] = 60
+    ddc.during = ("setvcp", lambda: lights.set_brightness("DP-1", 10))
+    lights.apply("bedtime", force_ddc=True)
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 10
+    write_all(lights)
+    assert ddc.values["A"] == 10
+    assert lights.status()["brightness"]["DP-1"]["percent"] == 10
 
 
 def test_brightness_set_by_day(tmp_path, ddc):

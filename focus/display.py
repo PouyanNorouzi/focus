@@ -297,20 +297,31 @@ class DisplayController:
         # Keep nonzero brightness nonzero, even at the lowest hardware setting.
         return max(int(baseline > 0), round(baseline * self.levels[phase] / 100))
 
+    def store_level(self, key: str, value: int | None) -> None:
+        """Record a DDC result, unless a shell value is waiting to be written.
+
+        Call with ddc_locks[key] held. A shell value accepted during the DDC
+        call is still pending then, since writers pop it only under that lock,
+        and it must stay in the status.
+        """
+        with self.wake:
+            if key not in self.pending:
+                self.current[key] = value
+
     def reconcile_monitor(self, monitor: Monitor, phase: str) -> bool:
         key = monitor.key
         with self.ddc_locks[key]:
             if phase == "day":
                 if key in self.saved:
                     monitor.set_brightness(self.saved[key])
-                    self.current[key] = self.saved[key]
+                    self.store_level(key, self.saved[key])
                     self.forget(key)
                 return False
 
             if key not in self.saved and self.baseline_lost:
                 return False
             current, self.maximum[key] = monitor.brightness()
-            self.current[key] = current
+            self.store_level(key, current)
             if key not in self.saved:
                 self.remember(key, current)
             target = self.preset_limit(key, phase)
@@ -318,7 +329,7 @@ class DisplayController:
             target = min(target, self.night_targets.get(key, target))
             if target != current:
                 monitor.set_brightness(target)
-                self.current[key] = target
+                self.store_level(key, target)
             return True
 
     def refresh(self) -> None:
@@ -333,12 +344,16 @@ class DisplayController:
             self.next_read[key] = now + self.read_interval
             with self.ddc_locks[key]:
                 try:
-                    self.current[key], self.maximum[key] = monitor.brightness()
+                    value, self.maximum[key] = monitor.brightness()
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    self.current[key] = None
+                    # A pending shell value is kept: its writer reports
+                    # the level unknown if its own write fails too.
+                    self.store_level(key, None)
                     self.report(
                         key, f"brightness control unavailable for {monitor.model}"
                     )
+                else:
+                    self.store_level(key, value)
 
     def set_brightness(self, output: str, percent: int) -> dict:
         """Accept a shell brightness value; a writer thread applies it."""
