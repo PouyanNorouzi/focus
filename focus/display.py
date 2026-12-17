@@ -240,14 +240,18 @@ def load_settings(
     if levels["bedtime"] > levels["wind_down"]:
         raise ValueError("bedtime brightness must be at most wind-down brightness")
     night_light = settings.get("night_light_temperature", NIGHT_LIGHT_TEMPERATURE)
-    if (
-        type(night_light) is not int
-        or not NIGHT_LIGHT_MIN <= night_light <= NIGHT_LIGHT_MAX
-    ):
-        raise ValueError(
-            "night_light_temperature must be an integer from "
-            f"{NIGHT_LIGHT_MIN} to {NIGHT_LIGHT_MAX}"
+    if type(night_light) is not int or not 1000 <= night_light <= 6500:
+        raise ValueError("night_light_temperature must be an integer from 1000 to 6500")
+    # Values from before shells could choose the warmth are still accepted,
+    # but kept within the range a shell can choose from.
+    chosen = min(max(night_light, NIGHT_LIGHT_MIN), NIGHT_LIGHT_MAX)
+    if chosen != night_light:
+        print(
+            f"focus-display: night_light_temperature {night_light} is outside "
+            f"{NIGHT_LIGHT_MIN} to {NIGHT_LIGHT_MAX}; using {chosen}",
+            file=sys.stderr,
         )
+        night_light = chosen
     ddc_minutes = settings.get("ddc_check_minutes", DDC_CHECK_MINUTES)
     if type(ddc_minutes) is not int or not 1 <= ddc_minutes <= 60:
         raise ValueError("ddc_check_minutes must be an integer from 1 to 60")
@@ -337,7 +341,7 @@ def load_night_light(path: Path, default: int) -> int:
     except OSError as exc:
         print(f"focus-display: saved night light ignored: {exc}", file=sys.stderr)
         return default
-    except ValueError:  # Invalid JSON or not UTF-8.
+    except (ValueError, RecursionError):  # Invalid JSON, nesting or not UTF-8.
         saved = None
     if isinstance(saved, dict) and saved.keys() == {"temperature"}:
         value = saved["temperature"]
@@ -714,7 +718,8 @@ class DisplayController:
         """Choose the manual warmth. It never turns night light on or off.
 
         While manual night light is on the new warmth is applied before the
-        reply. On any error nothing is changed or saved.
+        reply. On any error nothing is saved, and nothing is changed unless
+        the screen could be changed but not put back.
         """
         if not self.lock.acquire(timeout=LOCK_WAIT):
             return {"ok": False, "error": "busy", "status": self.status()}
@@ -734,8 +739,12 @@ class DisplayController:
                         f"focus-display: night light not saved: {exc}", file=sys.stderr
                     )
                     # Put the screen back, so the reply matches what is kept.
-                    if self.manual:
-                        self.apply_color(night_light=previous, gamma=False)
+                    # If that fails too, the screen shows the new value, so
+                    # status does as well, though it is not saved.
+                    if self.manual and not self.apply_color(
+                        night_light=previous, gamma=False
+                    ):
+                        self.night_light_temperature = kelvin
                     error = "state_unavailable"
                 else:
                     self.night_light_temperature = kelvin

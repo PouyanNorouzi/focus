@@ -540,12 +540,21 @@ def test_busy_companion_refuses_without_change(tmp_path, hyprsunset, monkeypatch
     assert hyprsunset.color == ("identity",)
 
 
+def test_old_night_light_temperature_is_kept_within_range(tmp_path, capsys):
+    config = tmp_path / "display.toml"
+    for value, used in ((1000, 2500), (2000, 2500), (6500, 6000), (6000, 6000)):
+        config.write_text(f"night_light_temperature = {value}\n")
+        assert display.load_settings(config)[2] == used
+        err = capsys.readouterr().err
+        assert (f"using {used}" in err) == (value != used)
+
+
 def test_night_light_temperature_setting(tmp_path):
     config = tmp_path / "display.toml"
     assert display.load_settings(config)[2] == 4000
     config.write_text("night_light_temperature = 3500\n")
     assert display.load_settings(config)[2] == 3500
-    for value in ("2499", "6001", "4000.0", '"4000"', "true"):
+    for value in ("900", "7000", "4000.0", '"4000"', "true"):
         config.write_text(f"night_light_temperature = {value}\n")
         with pytest.raises(ValueError):
             display.load_settings(config)
@@ -867,6 +876,22 @@ def test_unsaved_warmth_is_put_back(tmp_path, hyprsunset, monkeypatch, capsys):
     assert hyprsunset.calls[-2:] == [("temperature", "3000"), ("temperature", "4000")]
     assert "not saved: disk full" in capsys.readouterr().err
 
+    # If the screen can't be put back either, status shows what it shows.
+    real = display.command
+
+    def revert_fails(*args, timeout=None):
+        if args[-1] == "4000":
+            raise OSError("no hyprsunset")
+        return real(*args, timeout=timeout)
+
+    monkeypatch.setattr(display, "command", revert_fails)
+    reply = lights.set_night_light_temperature(3000)
+    assert reply["error"] == "state_unavailable"
+    assert reply["status"]["temperature"] == 3000
+    assert reply["status"]["night_light_temperature"] == 3000
+    assert hyprsunset.color == ("temperature", "3000")
+    assert not (tmp_path / "night-light.json").exists()
+
 
 def test_busy_companion_keeps_warmth(tmp_path, hyprsunset, monkeypatch):
     monkeypatch.setattr(display, "LOCK_WAIT", 0.01)
@@ -896,6 +921,7 @@ def test_warmth_survives_a_restart(tmp_path, hyprsunset):
     [
         "not json",
         "[3300]",
+        "[" * 100000,
         '{"temperature": "3300"}',
         '{"temperature": 3300.0}',
         '{"temperature": true}',

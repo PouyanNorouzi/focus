@@ -362,8 +362,8 @@ Restore the backed-up Hyprsunset config and restart Hyprsunset.
 ### Manual night light for desktop shells
 
 Set the default manual temperature in `~/.config/focus/display.toml` with
-`night_light_temperature = 4000` (an integer from 2500 to 6000, default
-4000). A desktop shell can choose another temperature (see below); its choice
+`night_light_temperature = 4000` (an integer from 1000 to 6500, default
+4000; a value outside 2500 to 6000 is logged and moved to the nearer end). A desktop shell can choose another temperature (see below); its choice
 is saved and used instead. Manual night light changes only the color
 temperature.
 
@@ -469,8 +469,11 @@ on one line, like `night-light`. Exit codes:
   stdout), it is outside `night_light_range`, Hyprsunset is unavailable while
   night light is on, the choice could not be saved, or the companion is busy.
 
-On 2 and 3 nothing was changed. Any exit is safe to retry: choosing the same
-temperature twice has the same effect as once. Send one request at a
+On 2 and 3 nothing was saved, and nothing on screen changed, with one rare
+exception: if the save fails while night light is on and the old temperature
+can't be put back on screen either, the screen and the status show the new
+temperature, but it is not saved. Any exit is safe to retry: choosing the
+same temperature twice has the same effect as once. Send one request at a
 time (wait for the previous command to exit), at most one every 100 ms, and
 only the latest value. A faster or overlapping request waits its turn; if it
 waits more than half a second it gets exit 3 and changes nothing.
