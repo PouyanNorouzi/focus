@@ -297,9 +297,15 @@ availability, gamma stays neutral while any monitor is controlled in hardware,
 so a monitor whose DDC fails keeps its brightness. Status lists it under
 `ddc_unavailable`.
 
-Each `ddcutil` call costs a few tenths of a second of CPU, so the companion
-uses DDC for a monitor when the lighting phase changes and otherwise at most
-every `ddc_check_minutes` (default 5, from 1 to 60). A brightness change made
+The companion finds each monitor's I2C bus once with `ddcutil detect` and
+then addresses it by bus, so a call takes about a tenth of a second of CPU.
+Before each call it checks that the bus's adapter name and the connector's
+EDID in `/sys` are unchanged; after a cable swap, an unplug or a failed call
+it detects again (a few tenths of a second). A monitor that detect doesn't
+list is selected by manufacturer, model and serial, as before. Shell
+brightness writes skip ddcutil's read-back; calendar dimming and restores keep
+it. The companion uses DDC for a monitor when the lighting phase changes and
+otherwise at most every `ddc_check_minutes` (default 5, from 1 to 60). A brightness change made
 with the monitor's own buttons during wind-down or bedtime, or a monitor whose
 DDC comes back, is corrected up to that long after it happens. Stopping the
 companion restores saved brightness at once.

@@ -14,7 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ipc
@@ -24,8 +24,10 @@ POLL_SECONDS = 15
 TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
 NIGHT_LIGHT_TEMPERATURE = 4000
-# Each ddcutil call costs a few tenths of a second of CPU, so a monitor is
-# checked when the phase changes and otherwise at most this often.
+SYSFS = Path("/sys")
+# Each ddcutil call costs about a tenth of a second of CPU (a few tenths when
+# the bus must be found again), so a monitor is checked when the phase changes
+# and otherwise at most this often.
 DDC_CHECK_MINUTES = 5
 # Monitors with an output name are also read this often, so shells see
 # changes made with the monitor's own buttons. Reads never correct anything.
@@ -66,7 +68,65 @@ def lighting(
     return ("manual", night_light) if manual else ("off", None)
 
 
-@dataclass(frozen=True)
+@dataclass
+class Route:
+    """Where a monitor was found: its I2C bus, and what sysfs showed then."""
+
+    bus: str
+    adapter_path: Path
+    adapter: bytes
+    edid_path: Path
+    edid: bytes
+
+    def current(self) -> bool:
+        """True while the bus has the same adapter and the connector the same EDID.
+
+        A cable swap or unplug changes the EDID, and renumbered buses change
+        the adapter name, so the bus is never used for another monitor.
+        """
+        try:
+            return (
+                self.adapter_path.read_bytes() == self.adapter
+                and self.edid_path.read_bytes() == self.edid
+            )
+        except OSError:
+            return False
+
+
+def find_route(identity: str) -> Route | None:
+    """Find a monitor's bus with one ddcutil detect, or None if not found.
+
+    identity is "MFG:MODEL:SERIAL", as detect prints it on the Monitor line.
+    """
+    try:
+        output = command("ddcutil", "--noconfig", "detect", "--brief")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = []
+    for block in re.split(r"\n\s*\n", output):
+        if not block.startswith("Display "):
+            continue  # Invalid displays and other notes.
+        fields = dict(
+            line.strip().split(":", 1) for line in block.splitlines() if ":" in line
+        )
+        if fields.get("Monitor", "").strip() == identity:
+            found.append(fields)
+    if len(found) != 1:
+        return None
+    bus = re.fullmatch(r"/dev/i2c-(\d+)", found[0].get("I2C bus", "").strip())
+    connector = found[0].get("DRM connector", "").strip()
+    if not bus or not re.fullmatch(r"[\w-]+", connector):
+        return None
+    adapter_path = SYSFS / f"bus/i2c/devices/i2c-{bus[1]}/name"
+    edid_path = SYSFS / f"class/drm/{connector}/edid"
+    try:
+        adapter, edid = adapter_path.read_bytes(), edid_path.read_bytes()
+    except OSError:
+        return None
+    return Route(bus[1], adapter_path, adapter, edid_path, edid) if edid else None
+
+
+@dataclass
 class Monitor:
     manufacturer: str
     model: str
@@ -74,24 +134,46 @@ class Monitor:
     # Hyprland output name, such as DP-1. Only monitors with one are shown to
     # and set by desktop shells.
     output: str | None = None
+    # The bus found for this monitor. Only a thread holding the monitor's DDC
+    # lock uses it.
+    route: Route | None = field(default=None, compare=False, repr=False)
 
     @property
     def key(self) -> str:
         return json.dumps([self.manufacturer, self.model, self.serial])
 
     def ddc(self, *args: str) -> str:
-        return command(
-            "ddcutil",
-            "--noconfig",
-            "--brief",
-            "--mfg",
-            self.manufacturer,
-            "--model",
-            self.model,
-            "--sn",
-            self.serial,
-            *args,
-        )
+        if self.route is None or not self.route.current():
+            self.route = find_route(f"{self.manufacturer}:{self.model}:{self.serial}")
+        if self.route is None:
+            # Not found by detect: select by identity, which probes every bus.
+            return command(
+                "ddcutil",
+                "--noconfig",
+                "--brief",
+                "--mfg",
+                self.manufacturer,
+                "--model",
+                self.model,
+                "--sn",
+                self.serial,
+                *args,
+            )
+        try:
+            # Selecting by bus and skipping the start-up checks makes a call
+            # about four times faster than selecting by identity.
+            return command(
+                "ddcutil",
+                "--noconfig",
+                "--brief",
+                "--bus",
+                self.route.bus,
+                "--skip-ddc-checks",
+                *args,
+            )
+        except (OSError, subprocess.SubprocessError):
+            self.route = None  # Detect again on the next call.
+            raise
 
     def brightness(self) -> tuple[int, int]:
         """Return the current and maximum raw DDC brightness."""
@@ -101,8 +183,12 @@ class Monitor:
             raise ValueError("invalid DDC brightness response")
         return int(match[1]), int(match[2])
 
-    def set_brightness(self, value: int) -> None:
-        self.ddc("setvcp", "10", str(value))
+    def set_brightness(self, value: int, verify: bool = True) -> None:
+        """Set raw DDC brightness. With verify, ddcutil reads it back.
+
+        Pass the flag either way: ddcutil 3.0.3 stopped verifying by default.
+        """
+        self.ddc("--verify" if verify else "--noverify", "setvcp", "10", str(value))
 
 
 def command(*args: str, timeout: float = 4) -> str:
@@ -392,7 +478,9 @@ class DisplayController:
             if raw is None:
                 return
             try:
-                monitor.set_brightness(raw)
+                # A shell write skips the read-back. The next read shows
+                # the real level.
+                monitor.set_brightness(raw, verify=False)
             except (OSError, ValueError, subprocess.SubprocessError):
                 self.current[key] = None
                 self.report(key, f"brightness control unavailable for {monitor.model}")

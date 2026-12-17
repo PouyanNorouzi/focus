@@ -9,7 +9,7 @@ bedtime_percent = 40
 # Minutes between DDC/CI checks of each monitor (1 to 60). Phase changes always
 # check at once. A brightness change made with the monitor's own buttons, or a
 # monitor whose DDC comes back, is corrected up to this long after it happens.
-# Each ddcutil call costs a few tenths of a second of CPU.
+# Each ddcutil call costs about a tenth of a second of CPU.
 # ddc_check_minutes = 5
 
 # Seconds between brightness reads of monitors with an output (5 to 300), so
