@@ -38,6 +38,7 @@
 - Every issue names who it is for, says who is asking and why, and lists what that reader needs. Issue #1 is the model.
 - Every issue ends with a "What to send back" section. It asks that, once the work is merged and installed, the whole report goes in a comment on the issue for that reader, and then the issue is closed. The report covers the commits and pull request, the exact commands with examples and output, new status keys, exit codes, edge cases, anything decided differently and why, and how to test without touching the user's real system.
 - When you finish work on an issue, post that report as a comment on the issue before closing it.
+- Start from the templates in `.github/`: `ISSUE_TEMPLATE/feature-for-a-consumer.md` for something a reader needs, `ISSUE_TEMPLATE/bug.md` for a bug, and `pull_request_template.md` for a pull request. `gh` skips them when you pass `--body` or `--body-file`, so copy their structure into the body yourself.
 
 ## How to work
 - Do one milestone at a time and stop for review after each:
