@@ -1992,9 +1992,29 @@ def test_failed_monitor_is_not_tried_again_for_contrast(tmp_path, ddc):
     assert ddc.contrasts["A"] == 60
 
 
-def test_unreadable_saved_contrast_does_not_stop_the_companion(tmp_path, capsys):
+def test_unreadable_saved_levels_are_moved_aside(tmp_path, ddc, capsys):
+    (tmp_path / "b.json").mkdir()
     (tmp_path / "contrast.json").mkdir()
+    contrast = {"wind_down": 60, "bedtime": 30}
+    lights = contrast_screens(tmp_path, contrast=contrast)
+    assert lights.brightness.baseline_lost and lights.contrast.baseline_lost
+    err = capsys.readouterr().err
+    assert "saved contrast unreadable" in err
+    assert "invalid saved contrast moved to" in err
+    assert (tmp_path / "contrast.json.invalid").is_dir()
+    assert (tmp_path / "b.json.invalid").is_dir()
+    # After a day phase, the next night can save and dim again.
+    lights.apply("day")
+    lights.apply("wind_down")
+    assert ddc.values["A"] == 40 and ddc.contrasts["A"] == 60
+    assert lights.status()["ddc_unavailable"] == []
+    assert json.loads((tmp_path / "contrast.json").read_text())
+
+
+def test_saved_levels_that_cannot_be_moved_are_kept(tmp_path, capsys):
+    (tmp_path / "contrast.json").mkdir()
+    (tmp_path / "contrast.json.invalid").write_text("")  # A dir can't go here.
     levels = {"wind_down": 80, "bedtime": 40}
     lights = display.DisplayController((), levels, tmp_path / "b.json")
     assert lights.contrast.saved == {} and lights.contrast.baseline_lost
-    assert "saved contrast ignored" in capsys.readouterr().err
+    assert "invalid saved contrast kept" in capsys.readouterr().err

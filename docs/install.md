@@ -369,8 +369,8 @@ daytime phase it leaves those monitors' brightness alone (gamma dims instead
 when no monitor is dimmed through DDC), so a dimmed level never becomes the
 daytime brightness. Monitors that were dimmed then stay dimmed until you set
 their brightness by hand; the moved file still holds the old values. A file
-that can't be read (wrong owner or mode, or a directory) is logged and
-ignored the same way, but left in place. `contrast.json` works the same way
+that can't be read (wrong owner or mode, or a directory) is logged and moved
+aside the same way. `contrast.json` works the same way
 for contrast.
 Restore the backed-up Hyprsunset config and restart Hyprsunset.
 

@@ -360,12 +360,16 @@ def read_phase(path: Path) -> str | None:
 def load_saved(path: Path, name: str = "brightness") -> dict[str, int] | None:
     """Return saved brightness or contrast, or None if the file was corrupt.
 
-    A corrupt file is moved aside, not fatal.
+    A corrupt or unreadable file is moved aside, not fatal, so later saves
+    can write a new one.
     """
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
         return {}
+    except OSError as exc:  # Wrong owner or mode, a directory, and so on.
+        print(f"focus-display: saved {name} unreadable: {exc}", file=sys.stderr)
+        saved = None
     except ValueError:  # Invalid JSON or not UTF-8.
         saved = None
     if isinstance(saved, dict) and all(
@@ -375,8 +379,12 @@ def load_saved(path: Path, name: str = "brightness") -> dict[str, int] | None:
     # Refusing to start would leave dimmed monitors dimmed and the control
     # socket unserved, so keep the file for inspection and start empty.
     aside = path.with_name(path.name + ".invalid")
-    path.replace(aside)
-    print(f"focus-display: invalid saved {name} moved to {aside}", file=sys.stderr)
+    try:
+        path.replace(aside)
+    except OSError as exc:
+        print(f"focus-display: invalid saved {name} kept: {exc}", file=sys.stderr)
+    else:
+        print(f"focus-display: invalid saved {name} moved to {aside}", file=sys.stderr)
     return None
 
 
@@ -437,13 +445,7 @@ class Feature:
         # contrast levels are exact percents. None: the calendar leaves it alone.
         self.levels = levels
         self.path = path
-        try:
-            saved = load_saved(path, name)
-        except OSError as exc:
-            # Like a corrupt file: never let the saved levels stop the
-            # companion and its bedtime lighting.
-            print(f"focus-display: saved {name} ignored: {exc}", file=sys.stderr)
-            saved = None
+        saved = load_saved(path, name)
         # Each monitor's level from before wind-down, until it is restored.
         self.saved = saved or {}
         # A corrupt state file may have held the daytime level of monitors
