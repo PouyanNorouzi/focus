@@ -1968,3 +1968,33 @@ def test_describe_contrast_states():
     assert display.describe(status).endswith(
         "; contrast DP-1 75%, HDMI-A-1 none, DP-2 unknown"
     )
+
+
+def test_failed_monitor_is_not_tried_again_for_contrast(tmp_path, ddc):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    lights.apply("day")
+    lights.refresh()
+    # A shell write: brightness fails, so contrast is dropped, not tried.
+    ddc.unavailable.add("A")
+    ddc.contrast_calls.clear()
+    assert lights.set_brightness("DP-1", 20)["ok"]
+    assert lights.set_contrast("DP-1", 40)["ok"]
+    write_all(lights)
+    assert ddc.contrast_calls == []
+    assert lights.status()["contrast"]["DP-1"]["percent"] is None
+    # A phase change: brightness fails, so contrast waits for the next check.
+    lights.apply("wind_down")
+    assert ("A", "getvcp") not in ddc.contrast_calls
+    assert ("B", "setvcp") in ddc.contrast_calls
+    assert lights.status()["contrast"]["DP-1"]["percent"] is None
+    ddc.unavailable.clear()
+    lights.apply("wind_down", force_ddc=True)
+    assert ddc.contrasts["A"] == 60
+
+
+def test_unreadable_saved_contrast_does_not_stop_the_companion(tmp_path, capsys):
+    (tmp_path / "contrast.json").mkdir()
+    levels = {"wind_down": 80, "bedtime": 40}
+    lights = display.DisplayController((), levels, tmp_path / "b.json")
+    assert lights.contrast.saved == {} and lights.contrast.baseline_lost
+    assert "saved contrast ignored" in capsys.readouterr().err

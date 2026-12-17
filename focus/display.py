@@ -437,7 +437,13 @@ class Feature:
         # contrast levels are exact percents. None: the calendar leaves it alone.
         self.levels = levels
         self.path = path
-        saved = load_saved(path, name)
+        try:
+            saved = load_saved(path, name)
+        except OSError as exc:
+            # Like a corrupt file: never let the saved levels stop the
+            # companion and its bedtime lighting.
+            print(f"focus-display: saved {name} ignored: {exc}", file=sys.stderr)
+            saved = None
         # Each monitor's level from before wind-down, until it is restored.
         self.saved = saved or {}
         # A corrupt state file may have held the daytime level of monitors
@@ -676,10 +682,16 @@ class DisplayController:
     def write_pending(self, monitor: Monitor) -> None:
         key = monitor.key
         with self.ddc_locks[key]:
+            failed = False
             for feature in self.features:
                 with self.wake:
                     raw = feature.pending.pop(key, None)
                 if raw is None:
+                    continue
+                if failed:
+                    # The monitor just failed a write. Trying again would
+                    # wait for another DDC timeout and bus search.
+                    feature.current[key] = None
                     continue
                 # A shell write skips the read-back (the next read shows the
                 # real level), unless it replaces a saved daytime level: only
@@ -693,6 +705,7 @@ class DisplayController:
                         feature.failure(key),
                         f"{feature.name} control unavailable for {monitor.model}",
                     )
+                    failed = True
                     continue
                 self.failures.discard(feature.failure(key))
                 # A value set by day replaces a restore that has not happened yet.
@@ -743,9 +756,13 @@ class DisplayController:
             except DDC_ERRORS:
                 self.dimmed[key] = False
                 self.brightness.current[key] = None
+                self.contrast.current[key] = None
                 self.report(key, f"brightness control unavailable for {monitor.model}")
-            else:
-                self.failures.discard(key)
+                # Contrast waits for the next check: trying it now would wait
+                # for another DDC timeout and bus search before the color
+                # changes.
+                continue
+            self.failures.discard(key)
             failure = self.contrast.failure(key)
             try:
                 self.reconcile(self.contrast, monitor, effective(phase))
