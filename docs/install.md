@@ -482,7 +482,8 @@ on/off resets at the next phase change. It is saved in
 configured `night_light_temperature`, stop the companion, delete that file
 and start it again, or simply choose the value again. A corrupt or
 out-of-range file is moved to `night-light.json.invalid`, logged, and the
-configured temperature is used.
+configured temperature is used. A file that can't be read is logged and
+ignored the same way, so it never stops the companion.
 
 To try it without touching the real display, put fake `hyprctl` and
 `ddcutil` scripts first on `PATH` (the fake `hyprctl` should print `ok`), and

@@ -326,11 +326,16 @@ def load_saved(path: Path) -> dict[str, int] | None:
 def load_night_light(path: Path, default: int) -> int:
     """Return the saved manual night light warmth, or default if none.
 
-    A corrupt or out-of-range file is moved aside, not fatal.
+    A corrupt or out-of-range file is moved aside, and a file that can't be
+    read is ignored: the saved value is only a preference, so it must never
+    stop the companion and its bedtime lighting.
     """
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
+        return default
+    except OSError as exc:
+        print(f"focus-display: saved night light ignored: {exc}", file=sys.stderr)
         return default
     except ValueError:  # Invalid JSON or not UTF-8.
         saved = None
@@ -339,8 +344,15 @@ def load_night_light(path: Path, default: int) -> int:
         if type(value) is int and NIGHT_LIGHT_MIN <= value <= NIGHT_LIGHT_MAX:
             return value
     aside = path.with_name(path.name + ".invalid")
-    path.replace(aside)
-    print(f"focus-display: invalid saved night light moved to {aside}", file=sys.stderr)
+    try:
+        path.replace(aside)
+    except OSError as exc:
+        print(f"focus-display: invalid saved night light kept: {exc}", file=sys.stderr)
+    else:
+        print(
+            f"focus-display: invalid saved night light moved to {aside}",
+            file=sys.stderr,
+        )
     return default
 
 

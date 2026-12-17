@@ -917,6 +917,30 @@ def test_invalid_saved_warmth_is_moved_aside(tmp_path, capsys, content):
     assert "invalid saved night light" in capsys.readouterr().err
 
 
+def test_unreadable_saved_warmth_does_not_stop_the_companion(
+    tmp_path, capsys, monkeypatch
+):
+    path = tmp_path / "night-light.json"
+    path.mkdir()
+    lights = controller(tmp_path, temperature=4500)
+    assert lights.status()["night_light_temperature"] == 4500
+    assert path.is_dir()
+    assert "saved night light ignored" in capsys.readouterr().err
+
+    # A corrupt file that can't be moved aside is kept and ignored.
+    path.rmdir()
+    path.write_text("not json")
+
+    def refuse(*_):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    lights = controller(tmp_path, temperature=4500)
+    assert lights.status()["night_light_temperature"] == 4500
+    assert path.read_text() == "not json"
+    assert "invalid saved night light kept" in capsys.readouterr().err
+
+
 def test_warmth_dispatch_and_cli(tmp_path, hyprsunset, capsys):
     lights = controller(tmp_path)
     lights.apply("day")
