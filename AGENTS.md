@@ -33,6 +33,12 @@
 - After verifying a completed task, stage only its changes, run `git diff --cached --check`, and review the staged diff for unrelated edits and secrets. Create one local commit before reporting back. If the task has no changes, skip the commit. If verification fails or the task changes cannot be safely separated from existing edits, leave the work in place and report the blocker.
 - Report the branch, worktree path, and commit hash. Remind the user to merge the task branch into `main` after review if the commit is still pending integration. Pushes and merges require an explicit request.
 
+## Issues and pull requests
+- Every pull request names who the change is for. Start its description with a **For:** line, for example "**For:** the Quickshell desktop shell".
+- Every issue names who it is for, says who is asking and why, and lists what that reader needs. Issue #1 is the model.
+- Every issue ends with a "What to send back" section. It asks that, once the work is merged and installed, the whole report goes in a comment on the issue for that reader, and then the issue is closed. The report covers the commits and pull request, the exact commands with examples and output, new status keys, exit codes, edge cases, anything decided differently and why, and how to test without touching the user's real system.
+- When you finish work on an issue, post that report as a comment on the issue before closing it.
+
 ## How to work
 - Do one milestone at a time and stop for review after each:
   1. Parse the iCal link and print "locked or open, until when" from titles.
