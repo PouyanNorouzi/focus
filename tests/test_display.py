@@ -754,7 +754,8 @@ class FakeDDC:
     """Two monitors whose DDC brightness lives in `values` (max 200 for B).
 
     A is on bus 4 at card0-DP-1 and B on bus 5 at card0-HDMI-A-1. `wire`
-    writes the matching sysfs files under `sysfs`.
+    writes the matching sysfs files under `sysfs`. Like DP MST ports, both
+    adapters have the same name and sit under their connectors.
     """
 
     def __init__(self, sysfs):
@@ -774,10 +775,14 @@ class FakeDDC:
         self.wire()
 
     def wire(self):
-        for bus in self.buses:
-            name = self.sysfs / f"bus/i2c/devices/i2c-{bus}/name"
-            name.parent.mkdir(parents=True, exist_ok=True)
-            name.write_text(f"adapter {bus}\n")
+        for bus, serial in self.buses.items():
+            device = self.sysfs / f"devices/{self.connectors[serial]}/i2c-{bus}"
+            device.mkdir(parents=True, exist_ok=True)
+            (device / "name").write_text("DPMST\n")
+            link = self.sysfs / f"bus/i2c/devices/i2c-{bus}"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            link.symlink_to(device)
         for serial, connector in self.connectors.items():
             edid = self.sysfs / f"class/drm/{connector}/edid"
             edid.parent.mkdir(parents=True, exist_ok=True)
@@ -837,6 +842,7 @@ def ddc(monkeypatch, tmp_path):
     # SCREENS is shared, so each test starts with no bus found.
     for monitor in SCREENS:
         monkeypatch.setattr(monitor, "route", None)
+        monkeypatch.setattr(monitor, "detect_after", 0.0)
     return fake
 
 
@@ -1209,6 +1215,18 @@ def test_changed_edid_or_adapter_finds_the_bus_again(ddc):
     assert ddc.detects == 3
 
 
+def test_renumbered_buses_with_the_same_name_find_the_bus_again(ddc):
+    monitor = SCREENS[0]
+    monitor.brightness()
+    # A dock is replugged and its MST buses come back the other way round:
+    # same connectors, same EDIDs, same adapter names.
+    ddc.buses = {"4": "B", "5": "A"}
+    ddc.wire()
+    assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 2
+    assert ddc.argv[-1][3] == "5"
+
+
 def test_failed_bus_call_finds_the_bus_again(ddc):
     monitor = SCREENS[0]
     monitor.brightness()
@@ -1221,7 +1239,9 @@ def test_failed_bus_call_finds_the_bus_again(ddc):
     assert ddc.detects == 2
 
 
-def test_monitor_missing_from_detect_is_selected_by_identity(ddc):
+def test_monitor_missing_from_detect_is_selected_by_identity(ddc, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(display, "monotonic", lambda: clock[0])
     monitor = display.Monitor("DEL", "Renamed", "A")
     assert monitor.brightness() == (50, 100)
     assert ddc.detects == 1
@@ -1229,6 +1249,13 @@ def test_monitor_missing_from_detect_is_selected_by_identity(ddc):
     args = ddc.argv[-1]
     assert args[2:8] == ("--mfg", "DEL", "--model", "Renamed", "--sn", "A")
     assert "--bus" not in args
+    # Detect runs again only after the retry interval.
+    clock[0] += display.DETECT_RETRY_SECONDS - 1
+    monitor.brightness()
+    assert ddc.detects == 1
+    clock[0] += 1
+    monitor.brightness()
+    assert ddc.detects == 2
 
 
 def test_invalid_and_duplicate_displays_give_no_bus(ddc):
@@ -1254,3 +1281,43 @@ def test_only_shell_writes_skip_verification(tmp_path, ddc):
         ("--verify", "setvcp", "10", "50"),
         ("--verify", "setvcp", "10", "150"),
     ]
+
+
+def test_shell_write_replacing_a_saved_level_is_verified(tmp_path, ddc):
+    lights = screens(tmp_path)
+    lights.apply("wind_down")
+    # The morning restore fails, so A's daytime level stays saved.
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    key = SCREENS[0].key
+    assert lights.saved[key] == 50
+    ddc.argv.clear()
+    assert lights.set_brightness("DP-1", 70)["ok"]
+    write_all(lights)
+    assert ddc.argv[-1][-4:] == ("--verify", "setvcp", "10", "70")
+    assert key not in lights.saved
+    # Nothing saved is left to lose, so the next shell write skips it.
+    assert lights.set_brightness("DP-1", 60)["ok"]
+    write_all(lights)
+    assert ddc.argv[-1][-4:] == ("--noverify", "setvcp", "10", "60")
+
+
+def test_failed_verified_write_keeps_the_saved_level(tmp_path, ddc, monkeypatch):
+    lights = screens(tmp_path)
+    lights.apply("wind_down")
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    key = SCREENS[0].key
+
+    # The write fails its read-back, so the saved level is kept for a retry.
+    def refuse(tool, *args, timeout=None):
+        if "--verify" in args:
+            raise OSError("verification failed")
+        return ddc(tool, *args, timeout=timeout)
+
+    monkeypatch.setattr(display, "command", refuse)
+    assert lights.set_brightness("DP-1", 70)["ok"]
+    write_all(lights)
+    assert lights.saved[key] == 50

@@ -299,12 +299,14 @@ so a monitor whose DDC fails keeps its brightness. Status lists it under
 
 The companion finds each monitor's I2C bus once with `ddcutil detect` and
 then addresses it by bus, so a call takes about a tenth of a second of CPU.
-Before each call it checks that the bus's adapter name and the connector's
-EDID in `/sys` are unchanged; after a cable swap, an unplug or a failed call
-it detects again (a few tenths of a second). A monitor that detect doesn't
-list is selected by manufacturer, model and serial, as before. Shell
-brightness writes skip ddcutil's read-back; calendar dimming and restores keep
-it. The companion uses DDC for a monitor when the lighting phase changes and
+Before each call it checks in `/sys` that the bus's adapter (its name and
+place in the device tree) and the connector's EDID are unchanged; after a
+cable swap, an unplug, renumbered buses or a failed call it detects again (a
+few tenths of a second). A monitor that detect doesn't list, for example one
+that is asleep, is selected by manufacturer, model and serial, as before, and
+detect looks for it again after five minutes. Shell brightness writes skip
+ddcutil's read-back, except one that replaces a saved daytime level;
+calendar dimming and restores always keep it. The companion uses DDC for a monitor when the lighting phase changes and
 otherwise at most every `ddc_check_minutes` (default 5, from 1 to 60). A brightness change made
 with the monitor's own buttons during wind-down or bedtime, or a monitor whose
 DDC comes back, is corrected up to that long after it happens. Stopping the

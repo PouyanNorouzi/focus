@@ -16,6 +16,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 
 from . import ipc
 from .ipc import DEFAULT_SOCKET, request
@@ -25,6 +26,9 @@ TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
 NIGHT_LIGHT_TEMPERATURE = 4000
 SYSFS = Path("/sys")
+# After detect finds no bus for a monitor, it is selected by identity for this
+# long before detect runs again, so an asleep monitor doesn't cost two calls.
+DETECT_RETRY_SECONDS = 300
 # Each ddcutil call costs about a tenth of a second of CPU (a few tenths when
 # the bus must be found again), so a monitor is checked when the phase changes
 # and otherwise at most this often.
@@ -73,8 +77,7 @@ class Route:
     """Where a monitor was found: its I2C bus, and what sysfs showed then."""
 
     bus: str
-    adapter_path: Path
-    adapter: bytes
+    adapter: tuple[str, bytes]
     edid_path: Path
     edid: bytes
 
@@ -82,15 +85,25 @@ class Route:
         """True while the bus has the same adapter and the connector the same EDID.
 
         A cable swap or unplug changes the EDID, and renumbered buses change
-        the adapter name, so the bus is never used for another monitor.
+        the adapter, so the bus is never used for another monitor.
         """
         try:
             return (
-                self.adapter_path.read_bytes() == self.adapter
+                adapter(self.bus) == self.adapter
                 and self.edid_path.read_bytes() == self.edid
             )
         except OSError:
             return False
+
+
+def adapter(bus: str) -> tuple[str, bytes]:
+    """Return where an I2C bus sits in the device tree, and its name.
+
+    Names can repeat (every DP MST port is "DPMST"), but an MST bus sits
+    under its connector, so the path tells them apart.
+    """
+    device = SYSFS / f"bus/i2c/devices/i2c-{bus}"
+    return os.path.realpath(device, strict=True), (device / "name").read_bytes()
 
 
 def find_route(identity: str) -> Route | None:
@@ -117,13 +130,12 @@ def find_route(identity: str) -> Route | None:
     connector = found[0].get("DRM connector", "").strip()
     if not bus or not re.fullmatch(r"[\w-]+", connector):
         return None
-    adapter_path = SYSFS / f"bus/i2c/devices/i2c-{bus[1]}/name"
     edid_path = SYSFS / f"class/drm/{connector}/edid"
     try:
-        adapter, edid = adapter_path.read_bytes(), edid_path.read_bytes()
+        found_adapter, edid = adapter(bus[1]), edid_path.read_bytes()
     except OSError:
         return None
-    return Route(bus[1], adapter_path, adapter, edid_path, edid) if edid else None
+    return Route(bus[1], found_adapter, edid_path, edid) if edid else None
 
 
 @dataclass
@@ -134,17 +146,22 @@ class Monitor:
     # Hyprland output name, such as DP-1. Only monitors with one are shown to
     # and set by desktop shells.
     output: str | None = None
-    # The bus found for this monitor. Only a thread holding the monitor's DDC
-    # lock uses it.
+    # The bus found for this monitor, and when detect may run again after it
+    # found none. Only a thread holding the monitor's DDC lock uses these.
     route: Route | None = field(default=None, compare=False, repr=False)
+    detect_after: float = field(default=0.0, compare=False, repr=False)
 
     @property
     def key(self) -> str:
         return json.dumps([self.manufacturer, self.model, self.serial])
 
     def ddc(self, *args: str) -> str:
-        if self.route is None or not self.route.current():
+        if self.route is not None and not self.route.current():
+            self.route = None
+        if self.route is None and monotonic() >= self.detect_after:
             self.route = find_route(f"{self.manufacturer}:{self.model}:{self.serial}")
+            if self.route is None:
+                self.detect_after = monotonic() + DETECT_RETRY_SECONDS
         if self.route is None:
             # Not found by detect: select by identity, which probes every bus.
             return command(
@@ -477,17 +494,19 @@ class DisplayController:
                 raw = self.pending.pop(key, None)
             if raw is None:
                 return
+            # A shell write skips the read-back (the next read shows the real
+            # level), unless it replaces a saved daytime level: only a
+            # verified write may forget that.
+            verify = effective(self.phase) == "day" and key in self.saved
             try:
-                # A shell write skips the read-back. The next read shows
-                # the real level.
-                monitor.set_brightness(raw, verify=False)
+                monitor.set_brightness(raw, verify=verify)
             except (OSError, ValueError, subprocess.SubprocessError):
                 self.current[key] = None
                 self.report(key, f"brightness control unavailable for {monitor.model}")
                 return
             self.failures.discard(key)
             # A value set by day replaces a restore that has not happened yet.
-            if effective(self.phase) == "day":
+            if verify:
                 self.forget(key)
 
     def writer(self, monitor: Monitor, stopping: Callable[[], bool]) -> None:
