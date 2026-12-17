@@ -336,17 +336,18 @@ After review and approval to activate the integration:
 
 1. Deploy the updated Focus package with the
    [update script](#update-an-existing-install).
-2. Back up `~/.config/hypr/hyprsunset.conf`. Replace its fixed-hour profiles
-   with a single neutral profile so they don't override the calendar.
+2. Back up `~/.config/hypr/hyprsunset.conf`. Remove all of its profiles so
+   they don't override the calendar, and keep only the gamma limit.
 
    ```ini
    max-gamma = 150
-   profile {
-       time = 00:00
-       identity = true
-       gamma = 1.0
-   }
    ```
+
+   Don't keep even a single neutral profile: Hyprsunset switches to each
+   profile at its time every day, so a `time = 00:00` profile resets the
+   screen to neutral each midnight until the companion's next check. With no
+   profiles Hyprsunset starts at its default 6000 K, and the companion sets the
+   calendar's lighting on its first check a few seconds later.
 
 3. Copy [the user unit](../deploy/focus-display.service) to
    `~/.config/systemd/user/focus-display.service`, run
