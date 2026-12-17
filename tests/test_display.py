@@ -72,6 +72,8 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     compositor = []
 
     def command(tool, *args, timeout=None):
+        if "detect" in args:
+            return ""  # No bus found: select by identity.
         if tool == "hyprctl":
             compositor.append(args)
             return "ok"
@@ -136,6 +138,8 @@ def test_ddc_is_used_on_phase_changes_and_then_at_most_every_interval(
     unavailable = set()
 
     def command(tool, *args, timeout=None):
+        if "detect" in args:
+            return ""  # No bus found: select by identity.
         if tool == "hyprctl":
             return "ok"
         serial = args[args.index("--sn") + 1]
@@ -395,6 +399,8 @@ def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch)
     compositor = []
 
     def command(tool, *args, timeout=None):
+        if "detect" in args:
+            return ""  # No bus found: select by identity.
         if tool == "hyprctl":
             compositor.append(args[1:])
             return "ok"
@@ -745,21 +751,70 @@ def test_client_accepts_status_with_the_original_keys(monkeypatch, capsys):
 
 
 class FakeDDC:
-    """Two monitors whose DDC brightness lives in `values` (max 200 for B)."""
+    """Two monitors whose DDC brightness lives in `values` (max 200 for B).
 
-    def __init__(self):
+    A is on bus 4 at card0-DP-1 and B on bus 5 at card0-HDMI-A-1. `wire`
+    writes the matching sysfs files under `sysfs`. Like DP MST ports, both
+    adapters have the same name and sit under their connectors.
+    """
+
+    def __init__(self, sysfs):
         self.values = {"A": 50, "B": 150}
         self.maxima = {"A": 100, "B": 200}
         self.unavailable = set()
         self.calls = []
+        self.argv = []
+        self.detects = 0
+        self.sysfs = sysfs
+        self.buses = {"4": "A", "5": "B"}
+        self.connectors = {"A": "card0-DP-1", "B": "card0-HDMI-A-1"}
+        self.identities = {"A": "DEL:One:A", "B": "AUS:Two:B"}
         # One-shot (operation, callback) run during that DDC call, to stand in
         # for a shell request arriving while the call is in progress.
         self.during = None
+        self.wire()
+
+    def wire(self):
+        for bus, serial in self.buses.items():
+            device = self.sysfs / f"devices/{self.connectors[serial]}/i2c-{bus}"
+            device.mkdir(parents=True, exist_ok=True)
+            (device / "name").write_text("DPMST\n")
+            link = self.sysfs / f"bus/i2c/devices/i2c-{bus}"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            link.symlink_to(device)
+        for serial, connector in self.connectors.items():
+            edid = self.sysfs / f"class/drm/{connector}/edid"
+            edid.parent.mkdir(parents=True, exist_ok=True)
+            edid.write_bytes(b"edid " + serial.encode())
+
+    def detect(self):
+        self.detects += 1
+        blocks = [
+            f"Display {number}\n"
+            f"   I2C bus:          /dev/i2c-{bus}\n"
+            f"   DRM connector:    {self.connectors[serial]}\n"
+            f"   Monitor:          {self.identities[serial]}"
+            for number, (bus, serial) in enumerate(self.buses.items(), 1)
+        ]
+        blocks.append(
+            "Invalid display\n"
+            "   I2C bus:          /dev/i2c-9\n"
+            "   DRM connector:    card0-DP-2\n"
+            "   Monitor:          DEL:One:A"
+        )
+        return "\n\n".join(blocks)
 
     def __call__(self, tool, *args, timeout=None):
         if tool == "hyprctl":
             return "ok"
-        serial = args[args.index("--sn") + 1]
+        if "detect" in args:
+            return self.detect()
+        self.argv.append(args)
+        if "--bus" in args:
+            serial = self.buses[args[args.index("--bus") + 1]]
+        else:
+            serial = args[args.index("--sn") + 1]
         operation = "getvcp" if args[-2] == "getvcp" else "setvcp"
         self.calls.append((serial, operation))
         if self.during and self.during[0] == operation:
@@ -780,9 +835,14 @@ SCREENS = (
 
 
 @pytest.fixture
-def ddc(monkeypatch):
-    fake = FakeDDC()
+def ddc(monkeypatch, tmp_path):
+    fake = FakeDDC(tmp_path / "sys")
     monkeypatch.setattr(display, "command", fake)
+    monkeypatch.setattr(display, "SYSFS", fake.sysfs)
+    # SCREENS is shared, so each test starts with no bus found.
+    for monitor in SCREENS:
+        monkeypatch.setattr(monitor, "route", None)
+        monkeypatch.setattr(monitor, "detect_after", 0.0)
     return fake
 
 
@@ -1090,6 +1150,8 @@ def test_corrupt_state_at_night_keeps_the_dimmed_level_out_of_saved(
     writes, compositor = [], []
 
     def command(tool, *args, timeout=None):
+        if "detect" in args:
+            return ""  # No bus found: select by identity.
         if tool == "hyprctl":
             compositor.append(args[1:])
             return "ok"
@@ -1123,3 +1185,139 @@ def test_corrupt_state_at_night_keeps_the_dimmed_level_out_of_saved(
     lights.apply("day")
     assert brightness[0] == 90
     assert "invalid saved brightness" in capsys.readouterr().err
+
+
+def test_bus_is_found_once_then_used(ddc):
+    monitor = SCREENS[0]
+    for _ in range(3):
+        assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 1
+    for args in ddc.argv:
+        assert args[:5] == ("--noconfig", "--brief", "--bus", "4", "--skip-ddc-checks")
+        assert "--sn" not in args
+
+
+def test_changed_edid_or_adapter_finds_the_bus_again(ddc):
+    monitor = SCREENS[0]
+    monitor.brightness()
+    # The cables are swapped: A is now on bus 5 behind the HDMI connector.
+    ddc.buses = {"4": "B", "5": "A"}
+    ddc.connectors = {"A": "card0-HDMI-A-1", "B": "card0-DP-1"}
+    ddc.wire()
+    assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 2
+    assert ddc.argv[-1][3] == "5"
+    monitor.brightness()
+    assert ddc.detects == 2
+    # Renumbered buses: another adapter now has bus 5.
+    (ddc.sysfs / "bus/i2c/devices/i2c-5/name").write_text("adapter 9\n")
+    monitor.brightness()
+    assert ddc.detects == 3
+
+
+def test_renumbered_buses_with_the_same_name_find_the_bus_again(ddc):
+    monitor = SCREENS[0]
+    monitor.brightness()
+    # A dock is replugged and its MST buses come back the other way round:
+    # same connectors, same EDIDs, same adapter names.
+    ddc.buses = {"4": "B", "5": "A"}
+    ddc.wire()
+    assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 2
+    assert ddc.argv[-1][3] == "5"
+
+
+def test_failed_bus_call_finds_the_bus_again(ddc):
+    monitor = SCREENS[0]
+    monitor.brightness()
+    ddc.unavailable.add("A")
+    with pytest.raises(OSError):
+        monitor.brightness()
+    assert monitor.route is None
+    ddc.unavailable.clear()
+    assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 2
+
+
+def test_monitor_missing_from_detect_is_selected_by_identity(ddc, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(display, "monotonic", lambda: clock[0])
+    monitor = display.Monitor("DEL", "Renamed", "A")
+    assert monitor.brightness() == (50, 100)
+    assert ddc.detects == 1
+    assert monitor.route is None
+    args = ddc.argv[-1]
+    assert args[2:8] == ("--mfg", "DEL", "--model", "Renamed", "--sn", "A")
+    assert "--bus" not in args
+    # Detect runs again only after the retry interval.
+    clock[0] += display.DETECT_RETRY_SECONDS - 1
+    monitor.brightness()
+    assert ddc.detects == 1
+    clock[0] += 1
+    monitor.brightness()
+    assert ddc.detects == 2
+
+
+def test_invalid_and_duplicate_displays_give_no_bus(ddc):
+    # The invalid display also reports DEL:One:A; only the valid one counts.
+    assert display.find_route("DEL:One:A").bus == "4"
+    ddc.identities["B"] = "DEL:One:A"
+    assert display.find_route("DEL:One:A") is None
+    assert display.find_route("DEL:Nothing:X") is None
+
+
+def test_only_shell_writes_skip_verification(tmp_path, ddc):
+    lights = screens(tmp_path)
+    lights.apply("wind_down")
+    writes = [args for args in ddc.argv if "setvcp" in args]
+    assert writes and all("--verify" in args for args in writes)
+    ddc.argv.clear()
+    assert lights.set_brightness("DP-1", 30)["ok"]
+    write_all(lights)
+    assert [args[-4:] for args in ddc.argv] == [("--noverify", "setvcp", "10", "30")]
+    ddc.argv.clear()
+    lights.apply("day")
+    assert [args[-4:] for args in ddc.argv if "setvcp" in args] == [
+        ("--verify", "setvcp", "10", "50"),
+        ("--verify", "setvcp", "10", "150"),
+    ]
+
+
+def test_shell_write_replacing_a_saved_level_is_verified(tmp_path, ddc):
+    lights = screens(tmp_path)
+    lights.apply("wind_down")
+    # The morning restore fails, so A's daytime level stays saved.
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    key = SCREENS[0].key
+    assert lights.saved[key] == 50
+    ddc.argv.clear()
+    assert lights.set_brightness("DP-1", 70)["ok"]
+    write_all(lights)
+    assert ddc.argv[-1][-4:] == ("--verify", "setvcp", "10", "70")
+    assert key not in lights.saved
+    # Nothing saved is left to lose, so the next shell write skips it.
+    assert lights.set_brightness("DP-1", 60)["ok"]
+    write_all(lights)
+    assert ddc.argv[-1][-4:] == ("--noverify", "setvcp", "10", "60")
+
+
+def test_failed_verified_write_keeps_the_saved_level(tmp_path, ddc, monkeypatch):
+    lights = screens(tmp_path)
+    lights.apply("wind_down")
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    key = SCREENS[0].key
+
+    # The write fails its read-back, so the saved level is kept for a retry.
+    def refuse(tool, *args, timeout=None):
+        if "--verify" in args:
+            raise OSError("verification failed")
+        return ddc(tool, *args, timeout=timeout)
+
+    monkeypatch.setattr(display, "command", refuse)
+    assert lights.set_brightness("DP-1", 70)["ok"]
+    write_all(lights)
+    assert lights.saved[key] == 50
