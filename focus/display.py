@@ -760,11 +760,14 @@ class DisplayController:
                 self.brightness.current[key] = None
                 self.contrast.current[key] = None
                 self.report(key, f"brightness control unavailable for {monitor.model}")
-                # Contrast waits for the next check: trying it now would wait
-                # for another DDC timeout and bus search before the color
-                # changes.
-                continue
-            self.failures.discard(key)
+                # At night contrast waits for the next check: trying it now
+                # would wait for another DDC timeout and bus search before the
+                # color changes. By day (and when stopping) a saved contrast
+                # is still restored, since nothing else would restore it.
+                if effective(phase) != "day":
+                    continue
+            else:
+                self.failures.discard(key)
             failure = self.contrast.failure(key)
             try:
                 self.reconcile(self.contrast, monitor, effective(phase))

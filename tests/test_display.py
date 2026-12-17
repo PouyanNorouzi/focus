@@ -2018,3 +2018,23 @@ def test_saved_levels_that_cannot_be_moved_are_kept(tmp_path, capsys):
     lights = display.DisplayController((), levels, tmp_path / "b.json")
     assert lights.contrast.saved == {} and lights.contrast.baseline_lost
     assert "invalid saved contrast kept" in capsys.readouterr().err
+
+
+def test_contrast_is_restored_when_brightness_restore_fails(tmp_path, ddc, monkeypatch):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    lights.apply("wind_down")
+    assert ddc.contrasts["A"] == 60
+
+    # The monitor answers, but its brightness write fails (for example a
+    # picture mode that locks brightness).
+    def refuse(tool, *args, timeout=None):
+        selected = args[args.index("--bus") + 1] if "--bus" in args else None
+        if "setvcp" in args and "10" in args and selected == "4":  # Monitor A.
+            raise OSError("brightness locked")
+        return ddc(tool, *args, timeout=timeout)
+
+    monkeypatch.setattr(display, "command", refuse)
+    lights.apply("day")
+    assert ddc.contrasts["A"] == 75
+    assert SCREENS[0].key not in lights.contrast.saved
+    assert lights.status()["ddc_unavailable"] == ["One"]
