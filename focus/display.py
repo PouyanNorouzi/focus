@@ -25,6 +25,10 @@ POLL_SECONDS = 15
 TEMPERATURES = {"wind_down": 3000, "bedtime": 2500}
 FALLBACK_GAMMA = {"day": 100, "wind_down": 80, "bedtime": 40}
 NIGHT_LIGHT_TEMPERATURE = 4000
+# The manual night light warmth a shell may choose, in kelvin: from barely
+# warm to as warm as bedtime.
+NIGHT_LIGHT_MIN = 2500
+NIGHT_LIGHT_MAX = 6000
 SYSFS = Path("/sys")
 # After detect finds no bus for a monitor, it is selected by identity for this
 # long before detect runs again, so an asleep monitor doesn't cost two calls.
@@ -51,6 +55,8 @@ UNAVAILABLE = {
     "temperature": None,
     "ddc_unavailable": [],
     "brightness": {},
+    "night_light_temperature": None,
+    "night_light_range": None,
 }
 # Desktop shells rely on these keys. Later keys are additions, so a client
 # accepts any status that has these.
@@ -234,8 +240,14 @@ def load_settings(
     if levels["bedtime"] > levels["wind_down"]:
         raise ValueError("bedtime brightness must be at most wind-down brightness")
     night_light = settings.get("night_light_temperature", NIGHT_LIGHT_TEMPERATURE)
-    if type(night_light) is not int or not 1000 <= night_light <= 6500:
-        raise ValueError("night_light_temperature must be an integer from 1000 to 6500")
+    if (
+        type(night_light) is not int
+        or not NIGHT_LIGHT_MIN <= night_light <= NIGHT_LIGHT_MAX
+    ):
+        raise ValueError(
+            "night_light_temperature must be an integer from "
+            f"{NIGHT_LIGHT_MIN} to {NIGHT_LIGHT_MAX}"
+        )
     ddc_minutes = settings.get("ddc_check_minutes", DDC_CHECK_MINUTES)
     if type(ddc_minutes) is not int or not 1 <= ddc_minutes <= 60:
         raise ValueError("ddc_check_minutes must be an integer from 1 to 60")
@@ -311,6 +323,41 @@ def load_saved(path: Path) -> dict[str, int] | None:
     return None
 
 
+def load_night_light(path: Path, default: int) -> int:
+    """Return the saved manual night light warmth, or default if none.
+
+    A corrupt or out-of-range file is moved aside, not fatal.
+    """
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+    except ValueError:  # Invalid JSON or not UTF-8.
+        saved = None
+    if isinstance(saved, dict) and saved.keys() == {"temperature"}:
+        value = saved["temperature"]
+        if type(value) is int and NIGHT_LIGHT_MIN <= value <= NIGHT_LIGHT_MAX:
+            return value
+    aside = path.with_name(path.name + ".invalid")
+    path.replace(aside)
+    print(f"focus-display: invalid saved night light moved to {aside}", file=sys.stderr)
+    return default
+
+
+def write_json(path: Path, value: dict) -> None:
+    """Replace path with value atomically."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(value, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 class DisplayController:
     def __init__(
         self,
@@ -325,8 +372,14 @@ class DisplayController:
         self.monitors = monitors
         self.levels = levels
         self.state_path = state_path
-        self.night_light_temperature = night_light
-        # Manual night light lives in memory only and never survives a restart.
+        # The manual warmth a shell chose survives restarts; until a shell
+        # chooses one, the configured temperature is used.
+        self.night_light_path = state_path.with_name("night-light.json")
+        self.night_light_temperature = load_night_light(
+            self.night_light_path, night_light
+        )
+        # Whether manual night light is on lives in memory only and never
+        # survives a restart.
         self.phase: str | None = None
         self.unknown_polls = 0
         self.manual = False
@@ -367,18 +420,7 @@ class DisplayController:
         self.wake = threading.Condition()
 
     def save(self, values: dict[str, int]) -> None:
-        self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=self.state_path.parent, delete=False
-        ) as handle:
-            temporary = Path(handle.name)
-            try:
-                json.dump(values, handle)
-                handle.flush()
-                os.fsync(handle.fileno())
-                temporary.replace(self.state_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_json(self.state_path, values)
         self.saved = values
 
     def remember(self, key: str, value: int) -> None:
@@ -565,19 +607,31 @@ class DisplayController:
             self.hardware = hardware
             self.apply_color()
 
-    def apply_color(self, manual: bool | None = None) -> bool:
-        """Write Hyprsunset settings. Call with the lock held."""
+    def apply_color(
+        self,
+        manual: bool | None = None,
+        night_light: int | None = None,
+        gamma: bool = True,
+    ) -> bool:
+        """Write Hyprsunset settings. Call with the lock held.
+
+        manual and night_light replace the current values for this write.
+        Without gamma only the color is written, for a change of warmth.
+        """
         if manual is None:
             manual = self.manual
-        _, temperature = lighting(self.phase, manual, self.night_light_temperature)
+        if night_light is None:
+            night_light = self.night_light_temperature
+        _, temperature = lighting(self.phase, manual, night_light)
         color = (
             ("identity",) if temperature is None else ("temperature", str(temperature))
         )
-        gamma = 100 if self.hardware else FALLBACK_GAMMA[effective(self.phase)]
+        level = 100 if self.hardware else FALLBACK_GAMMA[effective(self.phase)]
+        calls = [("gamma", str(level)), color] if gamma else [color]
         try:
             # Gamma first: a manual change never changes gamma, so if either
             # call fails the screen keeps its previous color temperature.
-            for args in (("gamma", str(gamma)), color):
+            for args in calls:
                 reply = command("hyprctl", "hyprsunset", *args, timeout=HYPRCTL_TIMEOUT)
                 if reply != "ok":
                     raise ValueError("hyprsunset rejected display settings")
@@ -609,6 +663,10 @@ class DisplayController:
                 output: self.level(monitor.key, effective(phase))
                 for output, monitor in self.outputs.items()
             },
+            # The manual warmth, used whenever manual night light is on, and
+            # the range a shell may choose it from.
+            "night_light_temperature": self.night_light_temperature,
+            "night_light_range": {"min": NIGHT_LIGHT_MIN, "max": NIGHT_LIGHT_MAX},
         }
 
     def level(self, key: str, phase: str) -> dict:
@@ -640,9 +698,44 @@ class DisplayController:
         finally:
             self.lock.release()
 
+    def set_night_light_temperature(self, kelvin: int) -> dict:
+        """Choose the manual warmth. It never turns night light on or off.
 
-# User-level control socket. It accepts only status and night_light requests
-# from the same user and never touches focusd or its root socket.
+        While manual night light is on the new warmth is applied before the
+        reply. On any error nothing is changed or saved.
+        """
+        if not self.lock.acquire(timeout=LOCK_WAIT):
+            return {"ok": False, "error": "busy", "status": self.status()}
+        try:
+            previous = self.night_light_temperature
+            if effective(self.phase) != "day":
+                error = "calendar_preset"
+            elif not NIGHT_LIGHT_MIN <= kelvin <= NIGHT_LIGHT_MAX:
+                error = "out_of_range"
+            elif self.manual and not self.apply_color(night_light=kelvin, gamma=False):
+                error = "hyprsunset_unavailable"
+            else:
+                try:
+                    write_json(self.night_light_path, {"temperature": kelvin})
+                except OSError as exc:
+                    print(
+                        f"focus-display: night light not saved: {exc}", file=sys.stderr
+                    )
+                    # Put the screen back, so the reply matches what is kept.
+                    if self.manual:
+                        self.apply_color(night_light=previous, gamma=False)
+                    error = "state_unavailable"
+                else:
+                    self.night_light_temperature = kelvin
+                    return {"ok": True, "status": self.status()}
+            return {"ok": False, "error": error, "status": self.status()}
+        finally:
+            self.lock.release()
+
+
+# User-level control socket. It accepts only status, night light, night light
+# temperature and brightness requests from the same user and never touches
+# focusd or its root socket.
 
 
 def default_control() -> Path | None:
@@ -688,6 +781,13 @@ def dispatch(line: bytes, controller: DisplayController) -> dict:
         and payload["action"] in ACTIONS
     ):
         return controller.night_light(payload["action"])
+    if (
+        isinstance(payload, dict)
+        and payload.keys() == {"command", "kelvin"}
+        and payload["command"] == "night_light_temperature"
+        and type(payload["kelvin"]) is int
+    ):
+        return controller.set_night_light_temperature(payload["kelvin"])
     if (
         isinstance(payload, dict)
         and payload.keys() == {"command", "output", "percent"}
@@ -751,6 +851,8 @@ def describe(status: dict) -> str:
     line = f"night light {status['night_light']}"
     if status["temperature"] is not None:
         line += f" at {status['temperature']} K"
+    elif status.get("night_light_temperature") is not None:
+        line += f" (manual {status['night_light_temperature']} K)"
     line += f", phase {status['phase'] or 'unknown'}"
     if not status["available"]:
         line += " (unavailable)"
@@ -780,12 +882,29 @@ REFUSALS = {
     "calendar_preset": "calendar lighting is active; night light follows it",
     "hyprsunset_unavailable": "Hyprsunset is unavailable; night light unchanged",
     "busy": "companion is busy; night light unchanged",
+    "out_of_range": "temperature is outside night_light_range; night light unchanged",
+    "state_unavailable": "could not save the temperature; night light unchanged",
 }
 
 
 def set_night_light(path: Path | None, action: str) -> int:
     """Exit 0 on success, 1 if unreachable, 2 during a preset, 3 if unchanged."""
-    reply = ask(path, {"command": "night_light", "action": action})
+    return night_light_reply(ask(path, {"command": "night_light", "action": action}))
+
+
+def set_night_light_temperature(path: Path | None, kelvin: str) -> int:
+    """Exit 0 if set, 1 if unreachable, 2 during a preset, 3 if unchanged."""
+    if not re.fullmatch(r"\d{1,5}", kelvin):
+        print(
+            "focus-display: temperature must be a whole number of kelvin",
+            file=sys.stderr,
+        )
+        return 3
+    payload = {"command": "night_light_temperature", "kelvin": int(kelvin)}
+    return night_light_reply(ask(path, payload))
+
+
+def night_light_reply(reply: dict | None) -> int:
     if reply is None:
         print(json.dumps(UNAVAILABLE))
         print("focus-display: companion unavailable", file=sys.stderr)
@@ -906,6 +1025,10 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument("--json", action="store_true")
     night_light = commands.add_parser("night-light", help="change manual night light")
     night_light.add_argument("mode", choices=ACTIONS)
+    warmth = commands.add_parser(
+        "night-light-temperature", help="choose the manual night light warmth"
+    )
+    warmth.add_argument("kelvin", help="whole kelvin within night_light_range")
     brightness = commands.add_parser("brightness", help="set a monitor's brightness")
     brightness.add_argument("output", help="output name, such as DP-1")
     brightness.add_argument("percent", help="whole percent from 0 to 100")
@@ -916,6 +1039,8 @@ def main(argv: list[str] | None = None) -> int:
         return show_status(args.control, args.json)
     if args.action == "night-light":
         return set_night_light(args.control, args.mode)
+    if args.action == "night-light-temperature":
+        return set_night_light_temperature(args.control, args.kelvin)
     if args.action == "brightness":
         return set_brightness(args.control, args.output, args.percent)
     return run(args)

@@ -266,6 +266,13 @@ def test_wind_down_without_matching_wake_returns_to_day():
     assert display_phase([wind_down, distant], end, ("Evening",)) == "day"
 
 
+# The status keys for manual night light warmth at the default settings.
+WARMTH = {
+    "night_light_temperature": 4000,
+    "night_light_range": {"min": 2500, "max": 6000},
+}
+
+
 class FakeHyprsunset:
     """Record hyprctl calls; DDC calls would fail the test."""
 
@@ -319,6 +326,7 @@ def test_manual_night_light_during_day_changes_only_temperature(tmp_path, hyprsu
         "temperature": None,
         "ddc_unavailable": [],
         "brightness": {},
+        **WARMTH,
     }
     assert lights.night_light("on")["ok"]
     assert hyprsunset.color == ("temperature", "4000")
@@ -347,6 +355,7 @@ def test_calendar_preset_wins_and_refuses_manual(tmp_path, hyprsunset):
         "temperature": 3000,
         "ddc_unavailable": [],
         "brightness": {},
+        **WARMTH,
     }
     for action in display.ACTIONS:
         reply = lights.night_light(action)
@@ -389,6 +398,7 @@ def test_phase_change_resets_manual_night_light(tmp_path, hyprsunset):
         "temperature": None,
         "ddc_unavailable": [],
         "brightness": {},
+        **WARMTH,
     }
 
 
@@ -424,6 +434,7 @@ def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch)
         "temperature": 2500,
         "ddc_unavailable": [],
         "brightness": {},
+        **WARMTH,
     }
 
     # focusd restarting: reads fail, the bedtime preset stays in place.
@@ -452,6 +463,7 @@ def test_unknown_phase_holds_last_phase_then_restores_day(tmp_path, monkeypatch)
         "temperature": None,
         "ddc_unavailable": [],
         "brightness": {},
+        **WARMTH,
     }
     assert writes == [20, 50]
     assert compositor[-2:] == [("gamma", "100"), ("identity",)]
@@ -475,6 +487,7 @@ def test_hyprsunset_failure_reports_unavailable(tmp_path, hyprsunset):
             "temperature": None,
             "ddc_unavailable": [],
             "brightness": {},
+            **WARMTH,
         },
     }
     lights.apply("day")
@@ -532,7 +545,7 @@ def test_night_light_temperature_setting(tmp_path):
     assert display.load_settings(config)[2] == 4000
     config.write_text("night_light_temperature = 3500\n")
     assert display.load_settings(config)[2] == 3500
-    for value in ("900", "7000", "4000.0", '"4000"', "true"):
+    for value in ("2499", "6001", "4000.0", '"4000"', "true"):
         config.write_text(f"night_light_temperature = {value}\n")
         with pytest.raises(ValueError):
             display.load_settings(config)
@@ -586,6 +599,7 @@ def test_control_socket_end_to_end(tmp_path, hyprsunset, capsys):
             "temperature": 4000,
             "ddc_unavailable": [],
             "brightness": {},
+            **WARMTH,
         }
         assert display.main([*control, "status", "--json"]) == 0
         assert json.loads(capsys.readouterr().out) == out
@@ -748,6 +762,235 @@ def test_client_accepts_status_with_the_original_keys(monkeypatch, capsys):
     replies.append({"ok": True, "status": {"available": True}})
     assert display.show_status(path, as_json=True) == 0
     assert json.loads(capsys.readouterr().out) == display.UNAVAILABLE
+
+
+def saved_warmth(tmp_path):
+    return json.loads((tmp_path / "night-light.json").read_text())
+
+
+def test_warmth_set_while_off_is_kept_without_turning_on(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    calls = len(hyprsunset.calls)
+    reply = lights.set_night_light_temperature(3500)
+    assert reply == {"ok": True, "status": lights.status()}
+    assert reply["status"]["night_light"] == "off"
+    assert reply["status"]["temperature"] is None
+    assert reply["status"]["night_light_temperature"] == 3500
+    assert len(hyprsunset.calls) == calls
+    assert saved_warmth(tmp_path) == {"temperature": 3500}
+    assert lights.night_light("on")["status"]["temperature"] == 3500
+    assert hyprsunset.color == ("temperature", "3500")
+
+
+def test_warmth_set_while_on_is_applied_with_one_call(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    calls = len(hyprsunset.calls)
+    for kelvin in (display.NIGHT_LIGHT_MIN, display.NIGHT_LIGHT_MAX, 4200):
+        reply = lights.set_night_light_temperature(kelvin)
+        assert reply["ok"]
+        assert reply["status"]["night_light"] == "manual"
+        assert reply["status"]["temperature"] == kelvin
+    # Only the color changes: gamma is not written again.
+    assert hyprsunset.calls[calls:] == [
+        ("temperature", "2500"),
+        ("temperature", "6000"),
+        ("temperature", "4200"),
+    ]
+    # Polls keep the chosen warmth.
+    lights.apply("day")
+    assert hyprsunset.color == ("temperature", "4200")
+
+
+def test_warmth_is_locked_during_presets(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.set_night_light_temperature(3500)
+    for phase, preset in (("wind_down", "3000"), ("bedtime", "2500")):
+        lights.apply(phase)
+        reply = lights.set_night_light_temperature(5000)
+        assert reply["error"] == "calendar_preset"
+        assert reply["status"]["night_light"] == phase
+        assert reply["status"]["night_light_temperature"] == 3500
+        assert hyprsunset.color == ("temperature", preset)
+    assert saved_warmth(tmp_path) == {"temperature": 3500}
+    # The chosen warmth outlasts the phase changes; only on/off resets.
+    lights.apply("day")
+    assert lights.status()["night_light"] == "off"
+    assert lights.night_light("on")["status"]["temperature"] == 3500
+
+
+def test_out_of_range_warmth_is_refused(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    calls = len(hyprsunset.calls)
+    for kelvin in (0, 2499, 6001, 20000):
+        reply = lights.set_night_light_temperature(kelvin)
+        assert reply["error"] == "out_of_range"
+        assert reply["status"]["night_light_temperature"] == 4000
+    assert len(hyprsunset.calls) == calls
+    assert not (tmp_path / "night-light.json").exists()
+
+
+def test_warmth_unchanged_when_hyprsunset_is_down(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    hyprsunset.reachable = False
+    reply = lights.set_night_light_temperature(3000)
+    assert reply["error"] == "hyprsunset_unavailable"
+    assert reply["status"]["available"] is False
+    assert reply["status"]["temperature"] == 4000
+    assert not (tmp_path / "night-light.json").exists()
+    # While off, Hyprsunset is not needed to choose the warmth.
+    hyprsunset.reachable = True
+    lights.night_light("off")
+    hyprsunset.reachable = False
+    assert lights.set_night_light_temperature(3000)["ok"]
+
+
+def test_unsaved_warmth_is_put_back(tmp_path, hyprsunset, monkeypatch, capsys):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+
+    def fail(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(display, "write_json", fail)
+    reply = lights.set_night_light_temperature(3000)
+    assert reply["error"] == "state_unavailable"
+    assert reply["status"]["temperature"] == 4000
+    assert hyprsunset.calls[-2:] == [("temperature", "3000"), ("temperature", "4000")]
+    assert "not saved: disk full" in capsys.readouterr().err
+
+
+def test_busy_companion_keeps_warmth(tmp_path, hyprsunset, monkeypatch):
+    monkeypatch.setattr(display, "LOCK_WAIT", 0.01)
+    lights = controller(tmp_path)
+    lights.apply("day")
+    with lights.lock:
+        assert lights.set_night_light_temperature(3000)["error"] == "busy"
+    assert lights.status()["night_light_temperature"] == 4000
+
+
+def test_warmth_survives_a_restart(tmp_path, hyprsunset):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    lights.night_light("on")
+    lights.set_night_light_temperature(3300)
+    lights.manual = False
+    lights.apply("day", force_ddc=True)  # What a shutdown does.
+    assert hyprsunset.color == ("identity",)
+    restarted = controller(tmp_path, temperature=5000)
+    restarted.apply("day")
+    assert restarted.status()["night_light"] == "off"
+    assert restarted.status()["night_light_temperature"] == 3300
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        "[3300]",
+        '{"temperature": "3300"}',
+        '{"temperature": 3300.0}',
+        '{"temperature": true}',
+        '{"temperature": 2400}',
+        '{"temperature": 3300, "extra": 1}',
+        b"\xff",
+    ],
+)
+def test_invalid_saved_warmth_is_moved_aside(tmp_path, capsys, content):
+    path = tmp_path / "night-light.json"
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
+    lights = controller(tmp_path, temperature=4500)
+    assert lights.status()["night_light_temperature"] == 4500
+    assert not path.exists()
+    assert (tmp_path / "night-light.json.invalid").exists()
+    assert "invalid saved night light" in capsys.readouterr().err
+
+
+def test_warmth_dispatch_and_cli(tmp_path, hyprsunset, capsys):
+    lights = controller(tmp_path)
+    lights.apply("day")
+    for line in (
+        b'{"command": "night_light_temperature"}',
+        b'{"command": "night_light_temperature", "kelvin": "3000"}',
+        b'{"command": "night_light_temperature", "kelvin": 3000.0}',
+        b'{"command": "night_light_temperature", "kelvin": true}',
+        b'{"command": "night_light_temperature", "kelvin": 3000, "on": true}',
+        b'{"command": "night_light_temperature", "temperature": 3000}',
+    ):
+        assert display.dispatch(line, lights) == {
+            "ok": False,
+            "error": "unsupported_request",
+        }
+    reply = display.dispatch(
+        b'{"command": "night_light_temperature", "kelvin": 3000}', lights
+    )
+    assert reply["ok"] and reply["status"]["night_light_temperature"] == 3000
+
+    path = tmp_path / "display.sock"
+    server = display.open_control(path)
+    stopping = threading.Event()
+    worker = threading.Thread(
+        target=display.serve, args=(server, lights, stopping.is_set)
+    )
+    worker.start()
+    control = ["--control", str(path)]
+    try:
+        assert display.main([*control, "night-light-temperature", "3500"]) == 0
+        assert json.loads(capsys.readouterr().out) == lights.status()
+        assert display.main([*control, "status"]) == 0
+        assert capsys.readouterr().out == (
+            "night light off (manual 3500 K), phase day\n"
+        )
+        display.main([*control, "night-light", "on"])
+        capsys.readouterr()
+        assert display.main([*control, "night-light-temperature", "2800"]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["temperature"] == 2800
+        assert hyprsunset.color == ("temperature", "2800")
+
+        for argument in ("abc", "-3000", "3000.5", "", "123456"):
+            assert display.main([*control, "night-light-temperature", argument]) == 3
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert "whole number of kelvin" in captured.err
+
+        assert display.main([*control, "night-light-temperature", "7000"]) == 3
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["night_light_temperature"] == 2800
+        assert "outside night_light_range" in captured.err
+
+        lights.apply("bedtime")
+        assert display.main([*control, "night-light-temperature", "3000"]) == 2
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["night_light"] == "bedtime"
+        assert "calendar lighting is active" in captured.err
+
+        lights.apply("day")
+        lights.night_light("on")
+        hyprsunset.reachable = False
+        assert display.main([*control, "night-light-temperature", "3000"]) == 3
+        assert "Hyprsunset is unavailable" in capsys.readouterr().err
+    finally:
+        stopping.set()
+        worker.join()
+        server.close()
+
+    assert display.main([*control, "night-light-temperature", "3000"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == display.UNAVAILABLE
+    assert display.UNAVAILABLE["night_light_temperature"] is None
+    assert display.UNAVAILABLE["night_light_range"] is None
 
 
 class FakeDDC:
@@ -1114,7 +1357,8 @@ def test_brightness_dispatch_and_cli(tmp_path, ddc, capsys, monkeypatch):
         assert ddc.values["A"] == 45
         assert display.main([*control, "status"]) == 0
         assert capsys.readouterr().out == (
-            "night light off, phase day; brightness DP-1 45%, HDMI-A-1 75%\n"
+            "night light off (manual 4000 K), phase day; "
+            "brightness DP-1 45%, HDMI-A-1 75%\n"
         )
 
         lights.apply("bedtime")

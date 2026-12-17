@@ -84,7 +84,8 @@ brightness through it and never call `hyprctl hyprsunset` or `ddcutil`
 themselves. It serves a user socket at
 `$XDG_RUNTIME_DIR/focus/display.sock` (mode 0600, same-user peers only) that
 accepts only a status request, a manual night light request (`on`, `off`
-or `toggle`) and a brightness request (an output name and a percent). This
+or `toggle`), a manual night light temperature request (whole kelvin) and a
+brightness request (an output name and a percent). This
 socket is separate from focusd's root socket, which still accepts only
 `status`, `override youtube` and `on`.
 
@@ -102,15 +103,19 @@ Shell brightness precedence:
 Manual night light precedence:
 - During daytime (including while focusd or its calendar is unavailable),
   manual night light can be turned on and off freely. It sets only the color
-  temperature (`night_light_temperature`, default 4000 K). It never changes
-  gamma or DDC brightness.
-- During wind-down and bedtime the calendar preset wins. Manual requests are
-  refused and status reports the preset.
+  temperature. It never changes gamma or DDC brightness.
+- By day a shell may also choose the manual temperature, from 2500 K to
+  6000 K. Choosing it never turns night light on or off; while it is on, the
+  new temperature applies at once. Until a shell chooses one, the configured
+  `night_light_temperature` (default 4000 K) is used.
+- During wind-down and bedtime the calendar preset wins. Manual requests,
+  including a temperature change, are refused and status reports the preset.
 - Manual night light turns itself off at the next change of lighting phase,
   so the day after a `Wake up` event starts neutral. On a night with no
   wind-down event it stays on until the next phase change.
-- Manual state is in memory only. A companion stop restores neutral lighting,
-  and a restart starts with manual night light off.
+- Whether manual night light is on is in memory only. A companion stop
+  restores neutral lighting, and a restart starts with manual night light off.
+  The chosen temperature is saved and survives restarts and reboots.
 
 ## Calls made without Pouyan (change any of these)
 - Python for the service. It fits his existing tooling; use an iCal library that handles recurring events.
