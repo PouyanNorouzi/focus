@@ -72,20 +72,23 @@ exposes the display phase derived from the same live or cached calendar.
 
 A separate desktop user service applies Hyprsunset color temperature and
 optionally dims configured monitors through DDC/CI. It records and restores
-each monitor's pre-wind-down brightness. If it cannot read the phase from
+each monitor's pre-wind-down brightness. If `wind_down_contrast` and
+`bedtime_contrast` are configured, it also sets those exact contrast percents
+and restores each monitor's pre-wind-down contrast in the same way. If it cannot read the phase from
 focusd, it keeps the last known phase for four polls (about a minute) before
 treating the phase as unknown, which lights like daytime. A focusd restart at
 night therefore doesn't flash daytime lighting. See the
 [activation and rollback instructions](install.md#bedtime-lighting).
 
 The companion is the only program that writes Hyprsunset temperature, gamma
-and DDC brightness. Desktop shells show and change night light and monitor
-brightness through it and never call `hyprctl hyprsunset` or `ddcutil`
-themselves. It serves a user socket at
+and DDC brightness and contrast. Desktop shells show and change night light
+and monitor brightness and contrast through it and never call
+`hyprctl hyprsunset` or `ddcutil` themselves. It serves a user socket at
 `$XDG_RUNTIME_DIR/focus/display.sock` (mode 0600, same-user peers only) that
 accepts only a status request, a manual night light request (`on`, `off`
-or `toggle`), a manual night light temperature request (whole kelvin) and a
-brightness request (an output name and a percent). This
+or `toggle`), a manual night light temperature request (whole kelvin), a
+brightness request and a contrast request (each an output name and a
+percent). This
 socket is separate from focusd's root socket, which still accepts only
 `status`, `override youtube` and `on`.
 
@@ -99,6 +102,14 @@ Shell brightness precedence:
   values up to the preset level are applied and kept until the next change of
   lighting phase; higher values are refused. Like manual night light, this
   setting is in memory only.
+
+Shell contrast follows the same rules as brightness. It is read on the same
+schedule. When contrast levels are configured, wind-down and bedtime set them
+(never above the monitor's daytime contrast), and a shell may only go lower
+until the next phase change. The wake event restores the daytime contrast.
+Without contrast levels the calendar never changes contrast, and a shell may
+set any value at any time. A monitor without contrast control is reported as
+such, not as a DDC failure.
 
 Manual night light precedence:
 - During daytime (including while focusd or its calendar is unavailable),

@@ -1,4 +1,5 @@
 import json
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -115,13 +116,13 @@ def test_ddc_brightness_recovery(tmp_path, monkeypatch):
     unavailable.remove("A")
     restarted.apply("day")
     assert brightness == {"A": 50, "B": 60}
-    assert len(restarted.saved) == 1
+    assert len(restarted.brightness.saved) == 1
     assert restarted.status()["ddc_unavailable"] == ["Two"]
     unavailable.clear()
     clock[0] += restarted.ddc_interval
     restarted.apply("day")
     assert brightness == {"A": 50, "B": 75}
-    assert not restarted.saved
+    assert not restarted.brightness.saved
     assert restarted.status()["ddc_unavailable"] == []
     assert compositor[-2:] == [
         ("hyprsunset", "gamma", "100"),
@@ -202,7 +203,7 @@ def test_ddc_is_used_on_phase_changes_and_then_at_most_every_interval(
     # Waking restores at once. A shutdown forces DDC even within the interval.
     lights.apply("day")
     assert brightness == {"A": 50, "B": 80}
-    assert not lights.saved
+    assert not lights.brightness.saved
     lights.save({monitors[0].key: 60})
     clock[0] += 15
     lights.apply("day")
@@ -243,13 +244,13 @@ def test_corrupt_saved_brightness_is_moved_aside(tmp_path, capsys, content):
 
     lights = display.DisplayController((), levels, state)
 
-    assert lights.saved == {}
+    assert lights.brightness.saved == {}
     assert not state.exists()
     assert old.read_bytes() == content
     assert f"invalid saved brightness moved to {old}" in capsys.readouterr().err
     # A later save starts a fresh, valid file.
     lights.save({"k": 50})
-    assert display.DisplayController((), levels, state).saved == {"k": 50}
+    assert display.DisplayController((), levels, state).brightness.saved == {"k": 50}
     assert not capsys.readouterr().err
 
 
@@ -266,10 +267,12 @@ def test_wind_down_without_matching_wake_returns_to_day():
     assert display_phase([wind_down, distant], end, ("Evening",)) == "day"
 
 
-# The status keys for manual night light warmth at the default settings.
+# The status keys for manual night light warmth at the default settings, and
+# contrast with no shell-visible monitor.
 WARMTH = {
     "night_light_temperature": 4000,
     "night_light_range": {"min": 2500, "max": 6000},
+    "contrast": {},
 }
 
 
@@ -1046,6 +1049,10 @@ def test_warmth_dispatch_and_cli(tmp_path, hyprsunset, capsys):
 class FakeDDC:
     """Two monitors whose DDC brightness lives in `values` (max 200 for B).
 
+    Contrast lives in `contrasts` (max 100 for A, 50 for B); a monitor in
+    `no_contrast` answers it like ddcutil does for a missing feature. `calls`
+    lists brightness calls and `contrast_calls` contrast calls.
+
     A is on bus 4 at card0-DP-1 and B on bus 5 at card0-HDMI-A-1. `wire`
     writes the matching sysfs files under `sysfs`. Like DP MST ports, both
     adapters have the same name and sit under their connectors.
@@ -1054,8 +1061,12 @@ class FakeDDC:
     def __init__(self, sysfs):
         self.values = {"A": 50, "B": 150}
         self.maxima = {"A": 100, "B": 200}
+        self.contrasts = {"A": 75, "B": 40}
+        self.contrast_maxima = {"A": 100, "B": 50}
+        self.no_contrast = set()
         self.unavailable = set()
         self.calls = []
+        self.contrast_calls = []
         self.argv = []
         self.detects = 0
         self.sysfs = sysfs
@@ -1109,6 +1120,9 @@ class FakeDDC:
         else:
             serial = args[args.index("--sn") + 1]
         operation = "getvcp" if args[-2] == "getvcp" else "setvcp"
+        code = args[-1] if operation == "getvcp" else args[-2]
+        if code == "12":
+            return self.contrast(serial, operation, args)
         self.calls.append((serial, operation))
         if self.during and self.during[0] == operation:
             callback, self.during = self.during[1], None
@@ -1118,6 +1132,17 @@ class FakeDDC:
         if operation == "getvcp":
             return f"VCP 10 C {self.values[serial]} {self.maxima[serial]}"
         self.values[serial] = int(args[-1])
+        return ""
+
+    def contrast(self, serial, operation, args):
+        self.contrast_calls.append((serial, operation))
+        if serial in self.unavailable:
+            raise OSError("no DDC")
+        if serial in self.no_contrast:
+            raise subprocess.CalledProcessError(1, "ddcutil", "VCP 12 ERR\n", "")
+        if operation == "getvcp":
+            return f"VCP 12 C {self.contrasts[serial]} {self.contrast_maxima[serial]}"
+        self.contrasts[serial] = int(args[-1])
         return ""
 
 
@@ -1162,7 +1187,7 @@ def test_brightness_settings(tmp_path):
         'output = " DP-1 "\n'
         '[[monitors]]\nmanufacturer = "AUS"\nmodel = "Two"\nserial = "B"\n'
     )
-    monitors, *_, read_seconds = display.load_settings(config)
+    monitors, *_, read_seconds, _ = display.load_settings(config)
     assert read_seconds == 10
     assert [m.output for m in monitors] == ["DP-1", None]
     for value in ("4", "301", "30.0", '"30"', "true"):
@@ -1296,7 +1321,7 @@ def test_brightness_set_by_day(tmp_path, ddc):
     assert lights.set_brightness("DP-1", 80)["ok"]
     write_all(lights)
     assert ddc.values["A"] == 80
-    assert lights.saved == {}
+    assert lights.brightness.saved == {}
 
     # A failed write is reported and the level becomes unknown.
     ddc.unavailable.add("A")
@@ -1350,7 +1375,7 @@ def test_brightness_only_goes_down_during_presets(tmp_path, ddc):
     lights.apply("day")
     assert ddc.values == {"A": 50, "B": 150}
     assert lights.status()["brightness"]["DP-1"] == {"percent": 50, "limit": 100}
-    assert lights.night_targets == {}
+    assert lights.brightness.night_targets == {}
 
     # A preset without a known baseline accepts no set.
     ddc.unavailable.add("B")
@@ -1408,7 +1433,7 @@ def test_brightness_dispatch_and_cli(tmp_path, ddc, capsys, monkeypatch):
         assert display.main([*control, "status"]) == 0
         assert capsys.readouterr().out == (
             "night light off (manual 4000 K), phase day; "
-            "brightness DP-1 45%, HDMI-A-1 75%\n"
+            "brightness DP-1 45%, HDMI-A-1 75%; contrast DP-1 75%, HDMI-A-1 80%\n"
         )
 
         lights.apply("bedtime")
@@ -1475,7 +1500,7 @@ def test_corrupt_state_at_night_keeps_the_dimmed_level_out_of_saved(
     brightness[0] = 90
     lights.apply("wind_down")
     assert writes == [72]
-    assert lights.saved == {monitor.key: 90}
+    assert lights.brightness.saved == {monitor.key: 90}
     lights.apply("day")
     assert brightness[0] == 90
     assert "invalid saved brightness" in capsys.readouterr().err
@@ -1585,12 +1610,12 @@ def test_shell_write_replacing_a_saved_level_is_verified(tmp_path, ddc):
     lights.apply("day")
     ddc.unavailable.clear()
     key = SCREENS[0].key
-    assert lights.saved[key] == 50
+    assert lights.brightness.saved[key] == 50
     ddc.argv.clear()
     assert lights.set_brightness("DP-1", 70)["ok"]
     write_all(lights)
     assert ddc.argv[-1][-4:] == ("--verify", "setvcp", "10", "70")
-    assert key not in lights.saved
+    assert key not in lights.brightness.saved
     # Nothing saved is left to lose, so the next shell write skips it.
     assert lights.set_brightness("DP-1", 60)["ok"]
     write_all(lights)
@@ -1614,4 +1639,332 @@ def test_failed_verified_write_keeps_the_saved_level(tmp_path, ddc, monkeypatch)
     monkeypatch.setattr(display, "command", refuse)
     assert lights.set_brightness("DP-1", 70)["ok"]
     write_all(lights)
-    assert lights.saved[key] == 50
+    assert lights.brightness.saved[key] == 50
+
+
+def contrast_screens(tmp_path, clock=None, contrast=None):
+    clock = clock or [0.0]
+    return display.DisplayController(
+        SCREENS,
+        {"wind_down": 80, "bedtime": 40},
+        tmp_path / "b.json",
+        read_seconds=30,
+        clock=lambda: clock[0],
+        contrast_levels=contrast,
+    )
+
+
+def test_contrast_settings(tmp_path):
+    config = tmp_path / "display.toml"
+    assert display.load_settings(config)[5] is None
+    config.write_text("wind_down_contrast = 60\nbedtime_contrast = 30\n")
+    assert display.load_settings(config)[5] == {"wind_down": 60, "bedtime": 30}
+    for text in (
+        "wind_down_contrast = 60\n",
+        "bedtime_contrast = 30\n",
+        "wind_down_contrast = 0\nbedtime_contrast = 0\n",
+        "wind_down_contrast = 101\nbedtime_contrast = 30\n",
+        'wind_down_contrast = "60"\nbedtime_contrast = 30\n',
+        "wind_down_contrast = 60.0\nbedtime_contrast = 30\n",
+        "wind_down_contrast = true\nbedtime_contrast = 1\n",
+    ):
+        config.write_text(text)
+        with pytest.raises(ValueError, match="_contrast"):
+            display.load_settings(config)
+    config.write_text("wind_down_contrast = 30\nbedtime_contrast = 31\n")
+    with pytest.raises(ValueError, match="at most wind-down contrast"):
+        display.load_settings(config)
+
+
+def test_contrast_is_read_with_brightness(tmp_path, ddc):
+    clock = [1000.0]
+    lights = contrast_screens(tmp_path, clock)
+    lights.apply("day")
+    unread = {"supported": None, "percent": None, "limit": 100}
+    assert lights.status()["contrast"] == {"DP-1": unread, "HDMI-A-1": unread}
+    lights.refresh()
+    assert lights.status()["contrast"] == {
+        "DP-1": {"supported": True, "percent": 75, "limit": 100},
+        "HDMI-A-1": {"supported": True, "percent": 80, "limit": 100},
+    }
+    # A change made with the monitor's buttons shows up at the next read.
+    ddc.contrasts["A"] = 60
+    clock[0] += 30
+    lights.refresh()
+    assert lights.status()["contrast"]["DP-1"]["percent"] == 60
+    # The calendar leaves contrast alone when no levels are configured.
+    ddc.contrast_calls.clear()
+    lights.apply("bedtime")
+    assert ddc.contrast_calls == []
+    assert lights.status()["contrast"]["DP-1"] == {
+        "supported": True,
+        "percent": 60,
+        "limit": 100,
+    }
+    lights.apply("day")
+    assert ddc.contrast_calls == []
+    assert not (tmp_path / "contrast.json").exists()
+
+
+def test_monitor_without_contrast(tmp_path, ddc):
+    clock = [1000.0]
+    lights = contrast_screens(tmp_path, clock)
+    ddc.no_contrast.add("B")
+    lights.apply("day")
+    lights.refresh()
+    status = lights.status()
+    assert status["contrast"]["HDMI-A-1"] == {
+        "supported": False,
+        "percent": None,
+        "limit": None,
+    }
+    assert status["contrast"]["DP-1"]["supported"] is True
+    # Not a DDC failure: brightness still works and nothing is reported.
+    assert status["ddc_unavailable"] == []
+    assert status["brightness"]["HDMI-A-1"]["percent"] == 75
+    reply = lights.set_contrast("HDMI-A-1", 50)
+    assert reply["error"] == "unsupported"
+    # The refusal keeps the bus, so no detect runs again.
+    detects = ddc.detects
+    clock[0] += 30
+    lights.refresh()
+    assert ddc.detects == detects
+    # A monitor that gains contrast (another mode, or another monitor on
+    # the same output) shows it at the next read.
+    ddc.no_contrast.clear()
+    clock[0] += 30
+    lights.refresh()
+    assert lights.status()["contrast"]["HDMI-A-1"]["supported"] is True
+
+
+def test_monitor_that_stops_answering(tmp_path, ddc):
+    clock = [1000.0]
+    lights = contrast_screens(tmp_path, clock)
+    lights.apply("day")
+    lights.refresh()
+    # ddcutil says ERR for contrast, but brightness fails too: a DDC failure.
+    ddc.unavailable.add("B")
+    with pytest.raises(OSError):
+        SCREENS[1].contrast()
+    clock[0] += 30
+    lights.refresh()
+    status = lights.status()
+    assert status["contrast"]["HDMI-A-1"] == {
+        "supported": True,
+        "percent": None,
+        "limit": 100,
+    }
+    assert status["ddc_unavailable"] == ["Two"]
+
+
+def test_contrast_set_by_shell(tmp_path, ddc):
+    lights = contrast_screens(tmp_path)
+    lights.apply("day")
+    assert lights.set_contrast("DP-1", 30)["error"] == "contrast_unknown"
+    assert lights.set_contrast("DP-2", 30)["error"] == "unknown_output"
+    lights.refresh()
+    for percent in (70, 66, 60):
+        reply = lights.set_contrast("HDMI-A-1", percent)
+        assert reply["ok"]
+        assert reply["status"]["contrast"]["HDMI-A-1"]["percent"] == percent
+    ddc.contrast_calls.clear()
+    ddc.argv.clear()
+    write_all(lights)
+    # Only the latest value is written, without a read-back.
+    assert ddc.contrast_calls == [("B", "setvcp")]
+    assert ddc.argv[-1][-4:] == ("--noverify", "setvcp", "12", "30")
+    assert ddc.contrasts["B"] == 30
+    # Brightness and contrast set together are both written.
+    assert lights.set_brightness("DP-1", 20)["ok"]
+    assert lights.set_contrast("DP-1", 40)["ok"]
+    write_all(lights)
+    assert (ddc.values["A"], ddc.contrasts["A"]) == (20, 40)
+    # A failed write makes the contrast unknown, without listing the monitor
+    # in ddc_unavailable, which is about brightness.
+    ddc.unavailable.add("A")
+    assert lights.set_contrast("DP-1", 50)["ok"]
+    write_all(lights)
+    status = lights.status()
+    assert status["contrast"]["DP-1"]["percent"] is None
+    assert status["ddc_unavailable"] == []
+
+
+def test_calendar_contrast(tmp_path, ddc):
+    clock = [0.0]
+    lights = contrast_screens(tmp_path, clock, {"wind_down": 60, "bedtime": 30})
+    saved = tmp_path / "contrast.json"
+    lights.apply("day")
+    assert ddc.contrast_calls == []
+    lights.apply("wind_down")
+    # A goes to 60 of 100. B is at 40 of 50 (80%) and goes to 60% of 50.
+    assert ddc.contrasts == {"A": 60, "B": 30}
+    assert json.loads(saved.read_text()) == {SCREENS[0].key: 75, SCREENS[1].key: 40}
+    assert lights.status()["contrast"]["DP-1"] == {
+        "supported": True,
+        "percent": 60,
+        "limit": 60,
+    }
+    # A shell may go lower, never higher, and the lower value is kept.
+    assert lights.set_contrast("DP-1", 61)["error"] == "above_limit"
+    assert lights.set_contrast("DP-1", 50)["ok"]
+    write_all(lights)
+    assert ddc.contrasts["A"] == 50
+    clock[0] += lights.ddc_interval
+    lights.apply("wind_down")
+    assert ddc.contrasts["A"] == 50
+    # The monitor's buttons raised it, so the next check lowers it again.
+    ddc.contrasts["B"] = 50
+    clock[0] += lights.ddc_interval
+    lights.apply("wind_down")
+    assert ddc.contrasts["B"] == 30
+
+    lights.apply("bedtime")
+    assert ddc.contrasts == {"A": 30, "B": 15}
+    ddc.argv.clear()
+    lights.apply("day")
+    assert ddc.contrasts == {"A": 75, "B": 40}
+    assert ("--verify", "setvcp", "12", "75") in [args[-4:] for args in ddc.argv]
+    assert json.loads(saved.read_text()) == {}
+    assert lights.status()["contrast"]["DP-1"]["limit"] == 100
+
+
+def test_calendar_never_raises_contrast(tmp_path, ddc):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    ddc.contrasts["A"] = 50
+    lights.apply("wind_down")
+    assert ddc.contrasts["A"] == 50
+    assert lights.status()["contrast"]["DP-1"]["limit"] == 50
+    lights.apply("bedtime")
+    assert ddc.contrasts["A"] == 30
+
+
+def test_calendar_contrast_skips_monitors_without_it(tmp_path, ddc):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    ddc.no_contrast.add("B")
+    lights.apply("wind_down")
+    assert ddc.contrasts == {"A": 60, "B": 40}
+    assert lights.status()["contrast"]["HDMI-A-1"]["supported"] is False
+    assert lights.status()["ddc_unavailable"] == []
+    assert lights.status()["brightness"]["HDMI-A-1"]["percent"] == 60
+    lights.apply("day")
+    assert ddc.contrasts == {"A": 75, "B": 40}
+
+
+def test_contrast_restore_after_a_failed_morning(tmp_path, ddc):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    lights.apply("wind_down")
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    key = SCREENS[0].key
+    assert lights.contrast.saved[key] == 75
+    # The saved level survives a restart and is restored then.
+    restarted = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    restarted.apply("day")
+    assert ddc.contrasts["A"] == 75
+    assert key not in restarted.contrast.saved
+    # A value a shell sets by day replaces a restore that has not happened.
+    lights.apply("wind_down")
+    ddc.unavailable.add("A")
+    lights.apply("day")
+    ddc.unavailable.clear()
+    lights.refresh()
+    assert lights.set_contrast("DP-1", 90)["ok"]
+    write_all(lights)
+    assert ddc.contrasts["A"] == 90
+    assert key not in lights.contrast.saved
+
+
+def test_corrupt_saved_contrast_is_moved_aside(tmp_path, capsys):
+    state = tmp_path / "contrast.json"
+    state.write_text("{bad")
+    levels = {"wind_down": 80, "bedtime": 40}
+    lights = display.DisplayController((), levels, tmp_path / "b.json")
+    assert lights.contrast.saved == {} and lights.contrast.baseline_lost
+    assert (tmp_path / "contrast.json.invalid").exists()
+    assert "invalid saved contrast" in capsys.readouterr().err
+
+
+def test_contrast_dispatch_and_cli(tmp_path, ddc, capsys, monkeypatch):
+    lights = contrast_screens(tmp_path, contrast={"wind_down": 60, "bedtime": 30})
+    lights.apply("day")
+    lights.refresh()
+    for line in (
+        b'{"command": "contrast", "output": "DP-1"}',
+        b'{"command": "contrast", "output": "DP-1", "percent": 101}',
+        b'{"command": "contrast", "output": "DP-1", "percent": -1}',
+        b'{"command": "contrast", "output": "DP-1", "percent": 50.0}',
+        b'{"command": "contrast", "output": "DP-1", "percent": true}',
+        b'{"command": "contrast", "output": 1, "percent": 50}',
+        b'{"command": "contrast", "output": "DP-1", "percent": 5, "x": 1}',
+    ):
+        assert display.dispatch(line, lights)["error"] == "unsupported_request"
+
+    path = tmp_path / "display.sock"
+    server = display.open_control(path)
+    stopping = threading.Event()
+    threads = [
+        threading.Thread(target=display.serve, args=(server, lights, stopping.is_set))
+    ] + [
+        threading.Thread(target=lights.writer, args=(monitor, stopping.is_set))
+        for monitor in SCREENS
+    ]
+    for thread in threads:
+        thread.start()
+    control = ["--control", str(path)]
+    try:
+        assert display.main([*control, "contrast", "DP-1", "45"]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["contrast"]["DP-1"] == {
+            "supported": True,
+            "percent": 45,
+            "limit": 100,
+        }
+        for _ in range(100):
+            if ddc.contrasts["A"] == 45:
+                break
+            time.sleep(0.01)
+        assert ddc.contrasts["A"] == 45
+
+        lights.apply("bedtime")
+        assert display.main([*control, "contrast", "DP-1", "45"]) == 2
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["contrast"]["DP-1"]["limit"] == 30
+        assert "can only go down" in captured.err
+
+        lights.contrast.supported[SCREENS[1].key] = False
+        assert display.main([*control, "contrast", "HDMI-A-1", "10"]) == 4
+        assert "no contrast control" in capsys.readouterr().err
+        assert display.main([*control, "contrast", "DP-3", "10"]) == 3
+        assert "no DDC monitor" in capsys.readouterr().err
+        for bad in ("101", "-5", "4.5", "x", ""):
+            assert display.main([*control, "contrast", "DP-1", bad]) == 3
+            assert "contrast must be a whole percent" in capsys.readouterr().err
+        monkeypatch.setattr(display, "LOCK_WAIT", 0.01)
+        with lights.lock:
+            assert display.main([*control, "contrast", "DP-1", "10"]) == 3
+        assert "busy" in capsys.readouterr().err
+        lights.contrast.supported[SCREENS[1].key] = None
+        assert display.main([*control, "status"]) == 0
+        assert capsys.readouterr().out.endswith("; contrast DP-1 30%, HDMI-A-1 30%\n")
+    finally:
+        stopping.set()
+        for thread in threads:
+            thread.join()
+        server.close()
+
+    assert display.main([*control, "contrast", "DP-1", "10"]) == 1
+    assert json.loads(capsys.readouterr().out) == display.UNAVAILABLE
+    assert display.UNAVAILABLE["contrast"] == {}
+
+
+def test_describe_contrast_states():
+    status = dict(display.UNAVAILABLE, available=True, phase="day")
+    status["contrast"] = {
+        "DP-1": {"supported": True, "percent": 75, "limit": 100},
+        "HDMI-A-1": {"supported": False, "percent": None, "limit": None},
+        "DP-2": {"supported": None, "percent": None, "limit": 100},
+    }
+    assert display.describe(status).endswith(
+        "; contrast DP-1 75%, HDMI-A-1 none, DP-2 unknown"
+    )

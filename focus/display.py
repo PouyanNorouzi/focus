@@ -48,6 +48,10 @@ PHASE_GRACE_POLLS = 4
 HYPRCTL_TIMEOUT = 1
 LOCK_WAIT = 0.5
 ACTIONS = ("on", "off", "toggle")
+# VCP feature codes: luminance (brightness) and contrast.
+BRIGHTNESS = "10"
+CONTRAST = "12"
+DDC_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 UNAVAILABLE = {
     "available": False,
     "phase": None,
@@ -57,6 +61,7 @@ UNAVAILABLE = {
     "brightness": {},
     "night_light_temperature": None,
     "night_light_range": None,
+    "contrast": {},
 }
 # Desktop shells rely on these keys. Later keys are additions, so a client
 # accepts any status that has these.
@@ -161,7 +166,12 @@ class Monitor:
     def key(self) -> str:
         return json.dumps([self.manufacturer, self.model, self.serial])
 
-    def ddc(self, *args: str) -> str:
+    def ddc(self, *args: str, keep_route_on_err: bool = False) -> str:
+        """Run ddcutil for this monitor and return its output.
+
+        With keep_route_on_err, a reply of only "VCP xx ERR" keeps the bus:
+        the monitor's bus answered, it only refused that feature.
+        """
         if self.route is not None and not self.route.current():
             self.route = None
         if self.route is None and monotonic() >= self.detect_after:
@@ -194,24 +204,51 @@ class Monitor:
                 "--skip-ddc-checks",
                 *args,
             )
-        except (OSError, subprocess.SubprocessError):
-            self.route = None  # Detect again on the next call.
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not (keep_route_on_err and refused(exc)):
+                self.route = None  # Detect again on the next call.
             raise
 
-    def brightness(self) -> tuple[int, int]:
-        """Return the current and maximum raw DDC brightness."""
-        output = self.ddc("getvcp", "10")
-        match = re.fullmatch(r"VCP 10 C (\d+) (\d+)", output)
+    def read(self, code: str, keep_route_on_err: bool = False) -> tuple[int, int]:
+        """Return the current and maximum raw value of a continuous VCP feature."""
+        output = self.ddc("getvcp", code, keep_route_on_err=keep_route_on_err)
+        match = re.fullmatch(rf"VCP {code} C (\d+) (\d+)", output)
         if not match or not 0 <= int(match[1]) <= int(match[2]) or int(match[2]) == 0:
-            raise ValueError("invalid DDC brightness response")
+            raise ValueError(f"invalid DDC response for VCP {code}")
         return int(match[1]), int(match[2])
 
-    def set_brightness(self, value: int, verify: bool = True) -> None:
-        """Set raw DDC brightness. With verify, ddcutil reads it back.
+    def write(self, code: str, value: int, verify: bool = True) -> None:
+        """Set a raw VCP value. With verify, ddcutil reads it back.
 
         Pass the flag either way: ddcutil 3.0.3 stopped verifying by default.
         """
-        self.ddc("--verify" if verify else "--noverify", "setvcp", "10", str(value))
+        self.ddc("--verify" if verify else "--noverify", "setvcp", code, str(value))
+
+    def brightness(self) -> tuple[int, int]:
+        """Return the current and maximum raw DDC brightness."""
+        return self.read(BRIGHTNESS)
+
+    def contrast(self) -> tuple[int, int] | None:
+        """Return the current and maximum raw contrast, or None if it has none.
+
+        ddcutil prints "VCP 12 ERR" both for a feature the monitor lacks and
+        for a failed call, so a brightness read tells them apart: if the
+        monitor still answers that, it has no contrast control.
+        """
+        try:
+            return self.read(CONTRAST, keep_route_on_err=True)
+        except subprocess.CalledProcessError as exc:
+            if not refused(exc):
+                raise
+        self.brightness()  # Raises if the monitor stopped answering.
+        return None
+
+
+def refused(exc: BaseException) -> bool:
+    """True if ddcutil reached the monitor and it refused the feature."""
+    return isinstance(exc, subprocess.CalledProcessError) and bool(
+        re.fullmatch(r"VCP [0-9A-F]{2} ERR", (exc.stdout or "").strip())
+    )
 
 
 def command(*args: str, timeout: float = 4) -> str:
@@ -223,7 +260,7 @@ def command(*args: str, timeout: float = 4) -> str:
 
 def load_settings(
     path: Path,
-) -> tuple[tuple[Monitor, ...], dict[str, int], int, int, int]:
+) -> tuple[tuple[Monitor, ...], dict[str, int], int, int, int, dict[str, int] | None]:
     try:
         with path.open("rb") as handle:
             settings = tomllib.load(handle)
@@ -239,6 +276,22 @@ def load_settings(
         raise ValueError("brightness percentages must be integers from 1 to 100")
     if levels["bedtime"] > levels["wind_down"]:
         raise ValueError("bedtime brightness must be at most wind-down brightness")
+    # Exact contrast percents for the night phases. Without them the calendar
+    # leaves contrast alone.
+    contrast = {
+        phase: settings.get(f"{phase}_contrast") for phase in ("wind_down", "bedtime")
+    }
+    if all(value is None for value in contrast.values()):
+        contrast = None
+    elif any(
+        type(value) is not int or not 1 <= value <= 100 for value in contrast.values()
+    ):
+        raise ValueError(
+            "wind_down_contrast and bedtime_contrast must both be integers "
+            "from 1 to 100"
+        )
+    elif contrast["bedtime"] > contrast["wind_down"]:
+        raise ValueError("bedtime contrast must be at most wind-down contrast")
     night_light = settings.get("night_light_temperature", NIGHT_LIGHT_TEMPERATURE)
     if type(night_light) is not int or not 1000 <= night_light <= 6500:
         raise ValueError("night_light_temperature must be an integer from 1000 to 6500")
@@ -289,7 +342,7 @@ def load_settings(
     outputs = [monitor.output for monitor in monitors if monitor.output]
     if len(set(outputs)) != len(outputs):
         raise ValueError("duplicate monitor output")
-    return tuple(monitors), levels, night_light, ddc_minutes, read_seconds
+    return tuple(monitors), levels, night_light, ddc_minutes, read_seconds, contrast
 
 
 def read_phase(path: Path) -> str | None:
@@ -304,8 +357,8 @@ def read_phase(path: Path) -> str | None:
     return None
 
 
-def load_saved(path: Path) -> dict[str, int] | None:
-    """Return saved brightness, or None if the file was corrupt.
+def load_saved(path: Path, name: str = "brightness") -> dict[str, int] | None:
+    """Return saved brightness or contrast, or None if the file was corrupt.
 
     A corrupt file is moved aside, not fatal.
     """
@@ -323,7 +376,7 @@ def load_saved(path: Path) -> dict[str, int] | None:
     # socket unserved, so keep the file for inspection and start empty.
     aside = path.with_name(path.name + ".invalid")
     path.replace(aside)
-    print(f"focus-display: invalid saved brightness moved to {aside}", file=sys.stderr)
+    print(f"focus-display: invalid saved {name} moved to {aside}", file=sys.stderr)
     return None
 
 
@@ -374,6 +427,44 @@ def write_json(path: Path, value: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+class Feature:
+    """What the companion tracks for one DDC setting: brightness or contrast."""
+
+    def __init__(self, code: str, name: str, path: Path, levels: dict[str, int] | None):
+        self.code = code
+        self.name = name
+        # Brightness levels are percents of each monitor's daytime level;
+        # contrast levels are exact percents. None: the calendar leaves it alone.
+        self.levels = levels
+        self.path = path
+        saved = load_saved(path, name)
+        # Each monitor's level from before wind-down, until it is restored.
+        self.saved = saved or {}
+        # A corrupt state file may have held the daytime level of monitors
+        # that are dimmed now. Until the next day phase, a monitor with
+        # nothing saved is left alone instead of taking its current, possibly
+        # dimmed, level as its daytime level.
+        self.baseline_lost = saved is None
+        # Last known raw level (None when unknown) and the monitor's maximum,
+        # from the latest DDC read or write.
+        self.current: dict[str, int | None] = {}
+        self.maximum: dict[str, int] = {}
+        # A shell's lower setting during wind-down or bedtime, in memory
+        # only. It ends at the next change of lighting phase.
+        self.night_targets: dict[str, int] = {}
+        # The latest accepted shell value not yet written. Writers take it.
+        self.pending: dict[str, int] = {}
+        # Contrast only: whether each monitor has it (missing: not known yet).
+        self.supported: dict[str, bool] = {}
+
+    def failure(self, key: str) -> str:
+        """The failures entry for this setting on a monitor.
+
+        Brightness uses the monitor key, which status lists in ddc_unavailable.
+        """
+        return key if self.code == BRIGHTNESS else f"{self.name} {key}"
+
+
 class DisplayController:
     def __init__(
         self,
@@ -384,6 +475,7 @@ class DisplayController:
         ddc_minutes: int = DDC_CHECK_MINUTES,
         read_seconds: int = BRIGHTNESS_READ_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        contrast_levels: dict[str, int] | None = None,
     ):
         self.monitors = monitors
         self.levels = levels
@@ -403,13 +495,11 @@ class DisplayController:
         # Serializes phase, manual and Hyprsunset writes between the poll loop
         # and the control socket thread. DDC calls run outside it.
         self.lock = threading.Lock()
-        saved = load_saved(state_path)
-        self.saved = saved or {}
-        # A corrupt state file may have held the daytime brightness of
-        # monitors that are dimmed now. Until the next day phase, a monitor
-        # with nothing saved is left alone instead of taking its current,
-        # possibly dimmed, level as its daytime brightness.
-        self.baseline_lost = saved is None
+        self.brightness = Feature(BRIGHTNESS, "brightness", state_path, levels)
+        self.contrast = Feature(
+            CONTRAST, "contrast", state_path.with_name("contrast.json"), contrast_levels
+        )
+        self.features = (self.brightness, self.contrast)
         self.failures: set[str] = set()
         # Per monitor: when DDC may next be used, and whether the last attempt
         # dimmed it in hardware. Only the poll thread uses these.
@@ -417,48 +507,47 @@ class DisplayController:
         self.clock = clock
         self.next_ddc: dict[str, float] = {}
         self.dimmed: dict[str, bool] = {}
-        # Shell brightness, per monitor key. Each monitor's DDC calls hold its
-        # own lock, so the poll thread and its writer never overlap.
+        # Shell brightness and contrast, per monitor key. Each monitor's DDC
+        # calls hold its own lock, so the poll thread and its writer never
+        # overlap.
         self.outputs = {m.output: m for m in monitors if m.output}
         self.ddc_locks = {m.key: threading.Lock() for m in monitors}
         self.save_lock = threading.Lock()
         self.read_interval = read_seconds
         self.next_read: dict[str, float] = {}
-        # Last known raw brightness (None when unknown) and the monitor's
-        # maximum, from the latest DDC read or write.
-        self.current: dict[str, int | None] = {}
-        self.maximum: dict[str, int] = {}
-        # A shell's dimmer setting during wind-down or bedtime, in memory
-        # only. It ends at the next change of lighting phase.
-        self.night_targets: dict[str, int] = {}
-        # The latest accepted shell value not yet written. Writers take it.
-        self.pending: dict[str, int] = {}
         self.wake = threading.Condition()
 
-    def save(self, values: dict[str, int]) -> None:
-        write_json(self.state_path, values)
-        self.saved = values
+    def save(self, values: dict[str, int], feature: Feature | None = None) -> None:
+        feature = feature or self.brightness
+        write_json(feature.path, values)
+        feature.saved = values
 
-    def remember(self, key: str, value: int) -> None:
+    def remember(self, feature: Feature, key: str, value: int) -> None:
         with self.save_lock:
-            self.save(self.saved | {key: value})
+            self.save(feature.saved | {key: value}, feature)
 
-    def forget(self, key: str) -> None:
+    def forget(self, feature: Feature, key: str) -> None:
         with self.save_lock:
-            if key in self.saved:
-                self.save({k: v for k, v in self.saved.items() if k != key})
+            if key in feature.saved:
+                self.save({k: v for k, v in feature.saved.items() if k != key}, feature)
 
-    def preset_limit(self, key: str, phase: str) -> int | None:
-        """Raw brightness the phase dims to, or None if not known."""
-        if phase == "day":
-            return self.maximum.get(key)
-        baseline = self.saved.get(key)
+    def preset_limit(self, feature: Feature, key: str, phase: str) -> int | None:
+        """Raw level the phase sets, or None if not known."""
+        maximum = feature.maximum.get(key)
+        if phase == "day" or feature.levels is None:
+            return maximum
+        baseline = feature.saved.get(key)
         if baseline is None:
             return None
-        # Keep nonzero brightness nonzero, even at the lowest hardware setting.
-        return max(int(baseline > 0), round(baseline * self.levels[phase] / 100))
+        if feature.code == BRIGHTNESS:
+            # Keep nonzero brightness nonzero, even at the lowest setting.
+            return max(int(baseline > 0), round(baseline * feature.levels[phase] / 100))
+        if maximum is None:
+            return None
+        # The configured contrast, but never more than the daytime contrast.
+        return min(baseline, round(maximum * feature.levels[phase] / 100))
 
-    def store_level(self, key: str, value: int | None) -> None:
+    def store_level(self, feature: Feature, key: str, value: int | None) -> None:
         """Record a DDC result, unless a shell value is waiting to be written.
 
         Call with ddc_locks[key] held. A shell value accepted during the DDC
@@ -466,31 +555,56 @@ class DisplayController:
         and it must stay in the status.
         """
         with self.wake:
-            if key not in self.pending:
-                self.current[key] = value
+            if key not in feature.pending:
+                feature.current[key] = value
+
+    def read_level(self, feature: Feature, monitor: Monitor) -> int | None:
+        """Read a level and record it. None: the monitor lacks contrast.
+
+        Call with the monitor's DDC lock held.
+        """
+        key = monitor.key
+        if feature.code == BRIGHTNESS:
+            reading = monitor.brightness()
+        else:
+            reading = monitor.contrast()
+            feature.supported[key] = reading is not None
+        if reading is None:
+            self.store_level(feature, key, None)
+            return None
+        value, feature.maximum[key] = reading
+        self.store_level(feature, key, value)
+        return value
 
     def reconcile_monitor(self, monitor: Monitor, phase: str) -> bool:
+        """Apply the phase's brightness; True if it dims in hardware."""
+        return self.reconcile(self.brightness, monitor, phase)
+
+    def reconcile(self, feature: Feature, monitor: Monitor, phase: str) -> bool:
         key = monitor.key
         with self.ddc_locks[key]:
             if phase == "day":
-                if key in self.saved:
-                    monitor.set_brightness(self.saved[key])
-                    self.store_level(key, self.saved[key])
-                    self.forget(key)
+                if key in feature.saved:
+                    monitor.write(feature.code, feature.saved[key])
+                    self.store_level(feature, key, feature.saved[key])
+                    self.forget(feature, key)
                 return False
 
-            if key not in self.saved and self.baseline_lost:
+            if feature.levels is None or (
+                key not in feature.saved and feature.baseline_lost
+            ):
                 return False
-            current, self.maximum[key] = monitor.brightness()
-            self.store_level(key, current)
-            if key not in self.saved:
-                self.remember(key, current)
-            target = self.preset_limit(key, phase)
-            # A shell may have set it dimmer, never brighter.
-            target = min(target, self.night_targets.get(key, target))
+            current = self.read_level(feature, monitor)
+            if current is None:
+                return False  # No contrast control.
+            if key not in feature.saved:
+                self.remember(feature, key, current)
+            target = self.preset_limit(feature, key, phase)
+            # A shell may have set it lower, never higher.
+            target = min(target, feature.night_targets.get(key, target))
             if target != current:
-                monitor.set_brightness(target)
-                self.store_level(key, target)
+                monitor.write(feature.code, target)
+                self.store_level(feature, key, target)
             return True
 
     def refresh(self) -> None:
@@ -499,25 +613,37 @@ class DisplayController:
         for monitor in self.outputs.values():
             key = monitor.key
             with self.wake:
-                waiting = key in self.pending
+                waiting = any(key in f.pending for f in self.features)
             if waiting or now < self.next_read.get(key, now):
                 continue
             self.next_read[key] = now + self.read_interval
             with self.ddc_locks[key]:
-                try:
-                    value, self.maximum[key] = monitor.brightness()
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    # A pending shell value is kept: its writer reports
-                    # the level unknown if its own write fails too.
-                    self.store_level(key, None)
-                    self.report(
-                        key, f"brightness control unavailable for {monitor.model}"
-                    )
-                else:
-                    self.store_level(key, value)
+                failed = None
+                for feature in self.features:
+                    if failed is None:
+                        try:
+                            self.read_level(feature, monitor)
+                            continue
+                        except DDC_ERRORS:
+                            failed = feature
+                            self.report(
+                                feature.failure(key),
+                                f"{feature.name} control unavailable for "
+                                f"{monitor.model}",
+                            )
+                    # Unknown now. Contrast is not read if brightness failed.
+                    # A pending shell value is kept: its writer reports the
+                    # level unknown if its own write fails too.
+                    self.store_level(feature, key, None)
 
     def set_brightness(self, output: str, percent: int) -> dict:
-        """Accept a shell brightness value; a writer thread applies it."""
+        return self.set_level(self.brightness, output, percent)
+
+    def set_contrast(self, output: str, percent: int) -> dict:
+        return self.set_level(self.contrast, output, percent)
+
+    def set_level(self, feature: Feature, output: str, percent: int) -> dict:
+        """Accept a shell value; a writer thread applies it."""
         monitor = self.outputs.get(output)
         if monitor is None:
             return {"ok": False, "error": "unknown_output", "status": self.status()}
@@ -526,19 +652,21 @@ class DisplayController:
         try:
             key = monitor.key
             phase = effective(self.phase)
-            maximum = self.maximum.get(key)
-            limit = self.preset_limit(key, phase)
-            if maximum is None or limit is None:
-                error = "brightness_unknown"
+            maximum = feature.maximum.get(key)
+            limit = self.preset_limit(feature, key, phase)
+            if feature.supported.get(key) is False:
+                error = "unsupported"
+            elif maximum is None or limit is None:
+                error = f"{feature.name}_unknown"
             elif percent > round(limit * 100 / maximum):
                 error = "above_limit"
             else:
                 raw = min(limit, round(percent * maximum / 100))
                 if phase != "day":
-                    self.night_targets[key] = raw
+                    feature.night_targets[key] = raw
                 with self.wake:
-                    self.pending[key] = raw
-                    self.current[key] = raw
+                    feature.pending[key] = raw
+                    feature.current[key] = raw
                     self.wake.notify_all()
                 return {"ok": True, "status": self.status()}
             return {"ok": False, "error": error, "status": self.status()}
@@ -548,31 +676,37 @@ class DisplayController:
     def write_pending(self, monitor: Monitor) -> None:
         key = monitor.key
         with self.ddc_locks[key]:
-            with self.wake:
-                raw = self.pending.pop(key, None)
-            if raw is None:
-                return
-            # A shell write skips the read-back (the next read shows the real
-            # level), unless it replaces a saved daytime level: only a
-            # verified write may forget that.
-            verify = effective(self.phase) == "day" and key in self.saved
-            try:
-                monitor.set_brightness(raw, verify=verify)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                self.current[key] = None
-                self.report(key, f"brightness control unavailable for {monitor.model}")
-                return
-            self.failures.discard(key)
-            # A value set by day replaces a restore that has not happened yet.
-            if verify:
-                self.forget(key)
+            for feature in self.features:
+                with self.wake:
+                    raw = feature.pending.pop(key, None)
+                if raw is None:
+                    continue
+                # A shell write skips the read-back (the next read shows the
+                # real level), unless it replaces a saved daytime level: only
+                # a verified write may forget that.
+                verify = effective(self.phase) == "day" and key in feature.saved
+                try:
+                    monitor.write(feature.code, raw, verify=verify)
+                except DDC_ERRORS:
+                    feature.current[key] = None
+                    self.report(
+                        feature.failure(key),
+                        f"{feature.name} control unavailable for {monitor.model}",
+                    )
+                    continue
+                self.failures.discard(feature.failure(key))
+                # A value set by day replaces a restore that has not happened yet.
+                if verify:
+                    self.forget(feature, key)
 
     def writer(self, monitor: Monitor, stopping: Callable[[], bool]) -> None:
-        """Write the latest accepted value for one monitor until stopping."""
+        """Write the latest accepted values for one monitor until stopping."""
+        key = monitor.key
         while not stopping():
             with self.wake:
                 self.wake.wait_for(
-                    lambda: monitor.key in self.pending or stopping(), timeout=1
+                    lambda: any(key in f.pending for f in self.features) or stopping(),
+                    timeout=1,
                 )
             self.write_pending(monitor)
 
@@ -593,10 +727,11 @@ class DisplayController:
         changed = effective(phase) != effective(self.phase)
         force_ddc |= changed
         if changed:
-            # A shell's dimmer setting lasts only until the phase changes.
+            # A shell's lower setting lasts only until the phase changes.
             with self.lock, self.wake:
-                self.night_targets.clear()
-                self.pending.clear()
+                for feature in self.features:
+                    feature.night_targets.clear()
+                    feature.pending.clear()
         now = self.clock()
         for monitor in self.monitors:
             key = monitor.key
@@ -605,14 +740,25 @@ class DisplayController:
             self.next_ddc[key] = now + self.ddc_interval
             try:
                 self.dimmed[key] = self.reconcile_monitor(monitor, effective(phase))
-            except (OSError, ValueError, subprocess.SubprocessError):
+            except DDC_ERRORS:
                 self.dimmed[key] = False
-                self.current[key] = None
+                self.brightness.current[key] = None
                 self.report(key, f"brightness control unavailable for {monitor.model}")
             else:
                 self.failures.discard(key)
+            failure = self.contrast.failure(key)
+            try:
+                self.reconcile(self.contrast, monitor, effective(phase))
+            except DDC_ERRORS:
+                self.contrast.current[key] = None
+                self.report(
+                    failure, f"contrast control unavailable for {monitor.model}"
+                )
+            else:
+                self.failures.discard(failure)
         if effective(phase) == "day":
-            self.baseline_lost = False
+            for feature in self.features:
+                feature.baseline_lost = False
         hardware = any(self.dimmed.get(monitor.key) for monitor in self.monitors)
         with self.lock:
             # Any change of lighting phase ends manual night light, so the day
@@ -676,20 +822,33 @@ class DisplayController:
             # Shell-visible monitors by output name. percent is null when
             # unknown; limit is the most a set may ask for (null: no set now).
             "brightness": {
-                output: self.level(monitor.key, effective(phase))
+                output: self.level(self.brightness, monitor.key, effective(phase))
                 for output, monitor in self.outputs.items()
             },
             # The manual warmth, used whenever manual night light is on, and
             # the range a shell may choose it from.
             "night_light_temperature": self.night_light_temperature,
             "night_light_range": {"min": NIGHT_LIGHT_MIN, "max": NIGHT_LIGHT_MAX},
+            # Like brightness, plus supported: false when the monitor has no
+            # contrast control, null until it has been read.
+            "contrast": {
+                output: self.contrast_level(monitor.key, effective(phase))
+                for output, monitor in self.outputs.items()
+            },
         }
 
-    def level(self, key: str, phase: str) -> dict:
-        current, maximum = self.current.get(key), self.maximum.get(key)
-        limit = self.preset_limit(key, phase)
+    def contrast_level(self, key: str, phase: str) -> dict:
+        supported = self.contrast.supported.get(key)
+        if supported is False:
+            return {"supported": False, "percent": None, "limit": None}
+        return {"supported": supported, **self.level(self.contrast, key, phase)}
+
+    def level(self, feature: Feature, key: str, phase: str) -> dict:
+        current, maximum = feature.current.get(key), feature.maximum.get(key)
+        limit = self.preset_limit(feature, key, phase)
         if maximum is None:
-            return {"percent": None, "limit": 100 if phase == "day" else None}
+            free = phase == "day" or feature.levels is None
+            return {"percent": None, "limit": 100 if free else None}
         return {
             "percent": None if current is None else round(current * 100 / maximum),
             "limit": None if limit is None else round(limit * 100 / maximum),
@@ -755,8 +914,8 @@ class DisplayController:
 
 
 # User-level control socket. It accepts only status, night light, night light
-# temperature and brightness requests from the same user and never touches
-# focusd or its root socket.
+# temperature, brightness and contrast requests from the same user and never
+# touches focusd or its root socket.
 
 
 def default_control() -> Path | None:
@@ -818,6 +977,15 @@ def dispatch(line: bytes, controller: DisplayController) -> dict:
         and 0 <= payload["percent"] <= 100
     ):
         return controller.set_brightness(payload["output"], payload["percent"])
+    if (
+        isinstance(payload, dict)
+        and payload.keys() == {"command", "output", "percent"}
+        and payload["command"] == "contrast"
+        and isinstance(payload["output"], str)
+        and type(payload["percent"]) is int
+        and 0 <= payload["percent"] <= 100
+    ):
+        return controller.set_contrast(payload["output"], payload["percent"])
     return {"ok": False, "error": "unsupported_request"}
 
 
@@ -889,6 +1057,16 @@ def describe(status: dict) -> str:
             else f"{output} unknown"
             for output, level in levels.items()
         )
+    contrast = status.get("contrast")
+    if isinstance(contrast, dict) and contrast:
+        line += "; contrast " + ", ".join(
+            f"{output} {level.get('percent')}%"
+            if isinstance(level, dict) and level.get("percent") is not None
+            else f"{output} none"
+            if isinstance(level, dict) and level.get("supported") is False
+            else f"{output} unknown"
+            for output, level in contrast.items()
+        )
     return line
 
 
@@ -947,17 +1125,36 @@ BRIGHTNESS_REFUSALS = {
 }
 
 
+CONTRAST_REFUSALS = {
+    "above_limit": "calendar lighting is active; contrast can only go down",
+    "unknown_output": "no DDC monitor is configured for that output",
+    "contrast_unknown": "contrast is not known yet; unchanged",
+    "unsupported": "this monitor has no contrast control",
+    "busy": "companion is busy; contrast unchanged",
+}
+
+
 def set_brightness(path: Path | None, output: str, percent: str) -> int:
     """Exit 0 if accepted, 1 if unreachable, 2 above the preset limit, else 3."""
+    return set_level(path, "brightness", BRIGHTNESS_REFUSALS, output, percent)
+
+
+def set_contrast(path: Path | None, output: str, percent: str) -> int:
+    """Exit 0 if accepted, 1 if unreachable, 2 above the preset limit,
+    4 if the monitor has no contrast control, else 3."""
+    return set_level(path, "contrast", CONTRAST_REFUSALS, output, percent)
+
+
+def set_level(
+    path: Path | None, name: str, refusals: dict, output: str, percent: str
+) -> int:
     if not re.fullmatch(r"\d{1,3}", percent) or int(percent) > 100:
         print(
-            "focus-display: brightness must be a whole percent from 0 to 100",
+            f"focus-display: {name} must be a whole percent from 0 to 100",
             file=sys.stderr,
         )
         return 3
-    reply = ask(
-        path, {"command": "brightness", "output": output, "percent": int(percent)}
-    )
+    reply = ask(path, {"command": name, "output": output, "percent": int(percent)})
     if reply is None:
         print(json.dumps(UNAVAILABLE))
         print("focus-display: companion unavailable", file=sys.stderr)
@@ -966,18 +1163,23 @@ def set_brightness(path: Path | None, output: str, percent: str) -> int:
     if reply["ok"]:
         return 0
     error = reply.get("error")
-    message = BRIGHTNESS_REFUSALS.get(error, "request refused; brightness unchanged")
+    message = refusals.get(error, f"request refused; {name} unchanged")
     print(f"focus-display: {message}", file=sys.stderr)
-    return 2 if error == "above_limit" else 3
+    return {"above_limit": 2, "unsupported": 4}.get(error, 3)
 
 
 def run(args: argparse.Namespace) -> int:
     try:
-        monitors, levels, night_light, ddc_minutes, read_seconds = load_settings(
-            args.config
-        )
+        settings = load_settings(args.config)
+        monitors, levels, night_light, ddc_minutes, read_seconds, contrast = settings
         controller = DisplayController(
-            monitors, levels, args.state, night_light, ddc_minutes, read_seconds
+            monitors,
+            levels,
+            args.state,
+            night_light,
+            ddc_minutes,
+            read_seconds,
+            contrast_levels=contrast,
         )
         if args.control is None:
             raise ValueError("XDG_RUNTIME_DIR is not set; pass --control")
@@ -1024,7 +1226,8 @@ def run(args: argparse.Namespace) -> int:
         for writer in writers:
             writer.join()
         controller.manual = False
-        controller.night_targets.clear()
+        for feature in controller.features:
+            feature.night_targets.clear()
         controller.apply("day", force_ddc=True)
     return 0
 
@@ -1053,6 +1256,9 @@ def main(argv: list[str] | None = None) -> int:
     brightness = commands.add_parser("brightness", help="set a monitor's brightness")
     brightness.add_argument("output", help="output name, such as DP-1")
     brightness.add_argument("percent", help="whole percent from 0 to 100")
+    contrast = commands.add_parser("contrast", help="set a monitor's contrast")
+    contrast.add_argument("output", help="output name, such as DP-1")
+    contrast.add_argument("percent", help="whole percent from 0 to 100")
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run within the unprivileged Hyprland session")
@@ -1064,6 +1270,8 @@ def main(argv: list[str] | None = None) -> int:
         return set_night_light_temperature(args.control, args.kelvin)
     if args.action == "brightness":
         return set_brightness(args.control, args.output, args.percent)
+    if args.action == "contrast":
+        return set_contrast(args.control, args.output, args.percent)
     return run(args)
 
 

@@ -312,6 +312,18 @@ with the monitor's own buttons during wind-down or bedtime, or a monitor whose
 DDC comes back, is corrected up to that long after it happens. Stopping the
 companion restores saved brightness at once.
 
+Contrast (VCP 0x12) can follow the calendar too. Set `wind_down_contrast` and
+`bedtime_contrast` in `display.toml` to the exact contrast percents you want
+(both or neither, from 1 to 100, bedtime at most wind-down). At wind-down the
+companion saves each monitor's contrast and sets the configured value, never
+raising a monitor above its daytime contrast; the wake event restores it, and
+stopping the companion restores it at once. Saved contrast is kept in
+`${XDG_STATE_HOME:-$HOME/.local/state}/focus/contrast.json`, handled like
+`brightness.json` below. Without these keys the calendar never changes
+contrast. To check a monitor, use `ddcutil --sn YOUR_SERIAL --brief getvcp 12`:
+`VCP 12 C 75 100` means it has contrast control, `VCP 12 ERR` that it has none
+(or that it did not answer).
+
 To let a desktop shell show and set a monitor's brightness, add its Hyprland
 output name, such as `output = "DP-1"`, to that monitor's entry (the `DRM
 connector` line of `ddcutil detect --brief`, without the `card1-` prefix).
@@ -357,6 +369,7 @@ daytime phase it leaves those monitors' brightness alone (gamma dims instead
 when no monitor is dimmed through DDC), so a dimmed level never becomes the
 daytime brightness. Monitors that were dimmed then stay dimmed until you set
 their brightness by hand; the moved file still holds the old values.
+`contrast.json` works the same way for contrast.
 Restore the backed-up Hyprsunset config and restart Hyprsunset.
 
 ### Manual night light for desktop shells
@@ -383,7 +396,7 @@ A desktop shell polls the status and sends toggles. It must never call
 `status --json` always exits 0 and prints one line:
 
 ```json
-{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000, "ddc_unavailable": [], "brightness": {}, "night_light_temperature": 4000, "night_light_range": {"min": 2500, "max": 6000}}
+{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000, "ddc_unavailable": [], "brightness": {}, "night_light_temperature": 4000, "night_light_range": {"min": 2500, "max": 6000}, "contrast": {}}
 ```
 
 - `available` is false when the companion is not running or Hyprsunset is
@@ -411,6 +424,16 @@ A desktop shell polls the status and sends toggles. It must never call
 - `night_light_range` is `{"min": 2500, "max": 6000}`, the temperatures a
   shell may choose, or null when the companion is unreachable. Shells should
   accept a status without these two keys from an older companion.
+- `contrast` maps each monitor with an `output` to
+  `{"supported": S, "percent": P, "limit": L}`, and is `{}` when the companion
+  is unreachable. `supported` is true when the monitor reported its contrast,
+  false when it answers DDC but has no contrast control, and null until it has
+  been read. `percent` and `limit` work like brightness: `percent` is the
+  current contrast from 0 to 100 (null while unknown or unsupported), and
+  `limit` is the highest percent a set may ask for (100 by day or when the
+  calendar doesn't manage contrast, the preset during wind-down and bedtime,
+  null when no set is possible). The allowed range is 0 to `limit`. Shells
+  should accept a status without `contrast` from an older companion.
 
 ### DDC brightness for desktop shells
 
@@ -441,6 +464,37 @@ next change of lighting phase. At the next phase (bedtime, or the wake event)
 the companion applies that phase's level, and the wake event restores each
 monitor's brightness from before wind-down. A value set by day replaces a
 saved brightness that the companion has not been able to restore yet.
+
+### DDC contrast for desktop shells
+
+The shell reads contrast from `status --json` (above) and sets it with:
+
+```sh
+/usr/local/bin/focus-display contrast DP-1 70   # output name, whole percent 0-100
+```
+
+It works like `brightness`: the reply is the resulting status JSON on one
+line, an accepted value is in it at once, the companion writes it within
+about a second without a read-back, and only the latest value is written
+when several arrive. Send at most one request every 300 ms per monitor, one
+at a time. If the write fails, the monitor's contrast `percent` becomes null
+(it is not added to `ddc_unavailable`, which is about brightness). Exit codes:
+
+- 0: accepted.
+- 1: the companion is unreachable (the unavailable status is printed).
+- 2: refused because a calendar preset is active and the value is above
+  `limit`.
+- 3: not accepted: the percent is not a whole number from 0 to 100 (nothing
+  is printed on stdout), no monitor has that output, its contrast is not
+  known yet, or the companion is busy. A retry is safe.
+- 4: the monitor has no contrast control (`supported` is false). Retrying
+  won't help until the status shows it as supported.
+
+During wind-down and bedtime, with contrast levels configured, any value up
+to `limit` is applied and kept until the next change of lighting phase. A
+value set by day replaces a saved contrast that the companion has not been
+able to restore yet. The companion itself never saves the contrast a shell
+chose; the monitor keeps it, usually across power cycles.
 
 `night-light` applies the change before replying and prints the resulting
 status JSON. Exit codes:
