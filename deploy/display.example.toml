@@ -2,7 +2,9 @@
 wind_down_percent = 80
 bedtime_percent = 40
 
-# Color temperature in kelvin for manual night light during the day.
+# Color temperature in kelvin for manual night light during the day, until a
+# desktop shell chooses one; the shell's choice is saved and wins. Values
+# outside 2500 to 6000 are moved to the nearer end.
 # Manual night light changes only the temperature, never brightness or gamma.
 # night_light_temperature = 4000
 

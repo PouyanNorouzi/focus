@@ -361,9 +361,11 @@ Restore the backed-up Hyprsunset config and restart Hyprsunset.
 
 ### Manual night light for desktop shells
 
-Set the manual temperature in `~/.config/focus/display.toml` with
+Set the default manual temperature in `~/.config/focus/display.toml` with
 `night_light_temperature = 4000` (an integer from 1000 to 6500, default
-4000). Manual night light changes only the color temperature.
+4000; a value outside 2500 to 6000 is logged and moved to the nearer end). A desktop shell can choose another temperature (see below); its choice
+is saved and used instead. Manual night light changes only the color
+temperature.
 
 The install steps and the [update script](#update-an-existing-install) put
 the companion's command wrapper at `/usr/local/bin/focus-display`, next to
@@ -375,12 +377,13 @@ A desktop shell polls the status and sends toggles. It must never call
 ```sh
 /usr/local/bin/focus-display status --json
 /usr/local/bin/focus-display night-light toggle   # or: on, off
+/usr/local/bin/focus-display night-light-temperature 3500   # whole kelvin
 ```
 
 `status --json` always exits 0 and prints one line:
 
 ```json
-{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000, "ddc_unavailable": []}
+{"available": true, "phase": "day", "night_light": "manual", "temperature": 4000, "ddc_unavailable": [], "brightness": {}, "night_light_temperature": 4000, "night_light_range": {"min": 2500, "max": 6000}}
 ```
 
 - `available` is false when the companion is not running or Hyprsunset is
@@ -401,6 +404,13 @@ A desktop shell polls the status and sends toggles. It must never call
   percent a set may ask for: 100 by day, the preset level during wind-down and
   bedtime, or null when no set is possible yet. Shells should accept a status
   without `brightness` from an older companion.
+- `night_light_temperature` is the chosen manual temperature in kelvin: the
+  value manual night light uses whenever it is on. It is shown while night
+  light is off and during wind-down and bedtime too, and is null when the
+  companion is unreachable.
+- `night_light_range` is `{"min": 2500, "max": 6000}`, the temperatures a
+  shell may choose, or null when the companion is unreachable. Shells should
+  accept a status without these two keys from an older companion.
 
 ### DDC brightness for desktop shells
 
@@ -443,6 +453,52 @@ status JSON. Exit codes:
 On 2 and 3 night light was not changed, so a retry is safe. The companion answers
 requests on their own thread, so a slow calendar or DDC poll doesn't delay
 them.
+
+### Manual night light temperature for desktop shells
+
+`night-light-temperature KELVIN` chooses the manual temperature, within
+`night_light_range` from the status. It never turns night light on or off.
+While manual night light is on, the new temperature is applied before the
+reply; while it is off, it is only saved. It prints the resulting status JSON
+on one line, like `night-light`. Exit codes:
+
+- 0: chosen (and applied, if night light is on).
+- 1: the companion is unreachable (the unavailable status is printed).
+- 2: refused because a calendar preset is active.
+- 3: not changed: the argument is not a whole number (nothing is printed on
+  stdout), it is outside `night_light_range`, Hyprsunset is unavailable while
+  night light is on, the choice could not be saved, or the companion is busy.
+
+On 2 and 3 nothing was saved, and nothing on screen changed, with one rare
+exception: if the save fails while night light is on and the old temperature
+can't be put back on screen either, the screen and the status show the new
+temperature, but it is not saved. Any exit is safe to retry: choosing the
+same temperature twice has the same effect as once. Send one request at a
+time (wait for the previous command to exit), at most one every 100 ms, and
+only the latest value. A faster or overlapping request waits its turn; if it
+waits more than half a second it gets exit 3 and changes nothing.
+
+The choice lasts across phase changes, companion restarts and reboots; only
+on/off resets at the next phase change. It is saved in
+`${XDG_STATE_HOME:-$HOME/.local/state}/focus/night-light.json` as
+`{"temperature": 3500}`, next to `brightness.json`. To go back to the
+configured `night_light_temperature`, stop the companion, delete that file
+and start it again, or simply choose the value again. A corrupt or
+out-of-range file is moved to `night-light.json.invalid`, logged, and the
+configured temperature is used. A file that can't be read is logged and
+ignored the same way, so it never stops the companion.
+
+To try it without touching the real display, put fake `hyprctl` and
+`ddcutil` scripts first on `PATH` (the fake `hyprctl` should print `ok`), and
+run a companion with its own paths:
+
+```sh
+python -m focus.display --socket /nonexistent --control /tmp/fd/d.sock \
+    --state /tmp/fd/brightness.json --config /tmp/fd/none.toml &
+python -m focus.display --control /tmp/fd/d.sock night-light-temperature 3500
+```
+
+With no focusd socket the phase is unknown, which counts as day.
 The companion listens on `$XDG_RUNTIME_DIR/focus/display.sock`. Pass
 `--control PATH` before the subcommand to use another socket during
 development.
