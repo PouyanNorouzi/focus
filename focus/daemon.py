@@ -19,7 +19,13 @@ from .app_worker import AppWorker
 from .bedtime import display_phase
 from .blocklist import hosts_for, site_roots
 from .calendar_feed import load_cached_calendar, refresh_calendar
-from .config import DEFAULT_CONFIG_PATH, Config, ConfigError, load_config
+from .config import (
+    BLOCKLIST_NAME,
+    DEFAULT_CONFIG_PATH,
+    Config,
+    ConfigError,
+    load_config,
+)
 from .hosts import HostsError, apply
 from .policy import FocusPolicy, RequestError
 from .recovery import cleanup_hosts
@@ -66,7 +72,8 @@ class FocusDaemon:
             duration=config.youtube_duration_seconds,
         )
         self.calendar_source = "unavailable"
-        self.errors: set[str] = set()
+        # The blocklist is read once, so its error lasts until the next start.
+        self.errors: set[str] = {"blocklist"} if config.blocklist_error else set()
         self.wake = asyncio.Event()
         self.clients: set[asyncio.Task] = set()
         self.applied_hosts: tuple[bool, bool] | None = None
@@ -420,6 +427,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.development:
             _directory(config_path.parent, private=False, production=True)
         config = load_config(config_path, development=args.development)
+        if config.blocklist_error is not None:
+            print(
+                f"focusd: {BLOCKLIST_NAME} refused: {config.blocklist_error}",
+                file=sys.stderr,
+            )
+        print(f"focusd: site lists from {config.blocklist_source}", file=sys.stderr)
         if args.development:
             system_hosts = Path("/etc/hosts")
             if config.hosts_path.resolve() == system_hosts.resolve() or (

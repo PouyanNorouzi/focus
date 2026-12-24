@@ -43,7 +43,7 @@ The setup is new, so there is no history of what pulls him away. The need is sta
 Parts:
 1. `focusd`: root systemd service. Polls the iCal link about once a minute, keeps the last good copy, decides the current state, and enforces it.
 2. `focus` CLI: talks to `focusd` over a local socket. Commands: `status` (human and `--json` for Waybar), `override youtube`, `on [minutes]`. No command exists to lower a hard-lock.
-3. Config: root-owned TOML (for example `/etc/focus/config.toml`) with the calendar URL, the title keywords that mean "lock", and the category lists.
+3. Config: root-owned TOML (for example `/etc/focus/config.toml`) with the calendar URL, the title keywords that mean "lock", and the category lists. The category lists can instead live in an optional root-owned `blocklist.toml` in the same directory, which holds nothing private. It replaces the lists in the config file. If it is broken or untrusted, `focusd` keeps running on the lists it would use without it and reports `blocklist` in the status errors. It is read only when the service starts; no command or socket request reloads it.
 4. Waybar: a custom module that runs `focus status --json`, with a class for locked and open and a tooltip.
 
 Behavior:
