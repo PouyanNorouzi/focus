@@ -788,3 +788,55 @@ def test_stop_cancels_startup_cache_and_reconciles_hosts(paths, monkeypatch):
     asyncio.run(run())
     assert hosts.read_text() == ORIGINAL
     assert not (runtime / "focus.sock").exists()
+
+
+def test_broken_blocklist_still_blocks_and_reports_degraded(paths):
+    runtime, state, hosts, config_path = paths
+    blocklist = config_path.with_name("blocklist.toml")
+    statuses = []
+    for text in ('[categories]\nuflix = ["mirror.example"]\n', ""):
+        blocklist.write_text(text)
+        service = daemon.FocusDaemon(
+            load_config(config_path, development=True),
+            runtime,
+            state,
+            os.getuid(),
+            os.getgid(),
+            FixtureWorker(),
+            now=lambda: CALENDAR_START,
+        )
+        service.policy.manual_on(1, CALENDAR_START)
+
+        async def status(service=service):
+            return service._dispatch({"command": "status"})
+
+        statuses.append(asyncio.run(status()))
+        assert ("0.0.0.0 mirror.example" in hosts.read_text()) is bool(text)
+        assert "0.0.0.0 twitch.tv" in hosts.read_text()
+    valid, broken = statuses
+    assert valid["errors"] == []
+    assert broken["errors"] == ["blocklist"]
+    assert "uflix.cc" in broken["blocked_hosts"]
+    assert valid.keys() == broken.keys()
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_start_names_the_blocklist_source(paths, monkeypatch, capsys, broken):
+    runtime, state, _, config_path = paths
+    config_path.with_name("blocklist.toml").write_text(
+        "" if broken else '[categories]\nuflix = ["mirror.example"]\n'
+    )
+
+    async def started(_):
+        pass
+
+    monkeypatch.setattr(daemon, "_run_service", started)
+    args = ["--development", "--config", str(config_path)]
+    args += ["--runtime-dir", str(runtime), "--state-dir", str(state)]
+    assert daemon.main(args) == 0
+    output = capsys.readouterr().err
+    assert ("blocklist.toml refused: " in output) is broken
+    source = "the packaged defaults" if broken else "blocklist.toml"
+    assert f"focusd: site lists from {source}\n" in output
+    assert "example.invalid" not in output
+    assert "mirror.example" not in output

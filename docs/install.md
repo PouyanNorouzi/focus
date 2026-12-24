@@ -205,6 +205,74 @@ restore it after this test. Then run
 `sudo systemctl enable --now focusd.service` and verify the service, CLI, and
 hosts state after an approved reboot.
 
+## Site blocklist file
+
+The site lists can live in `/etc/focus/blocklist.toml`, apart from the private
+calendar URL, so a copy can be kept in another repository. It holds one
+`[categories]` table in the same format as `config.toml` and nothing else. See
+[the complete example](../deploy/blocklist.example.toml).
+
+The file must be a regular file (not a symlink), owned by root and writable
+only by root. Use mode 0644. focusd looks for `blocklist.toml` in the directory
+of the config file it uses, so a staging config in `/etc/focus` uses it too.
+
+- **Missing:** the lists come from `[categories]` in `config.toml`, or the
+  packaged defaults.
+- **Valid:** it replaces `[categories]` in `config.toml`. The two are never
+  merged. That table must still be valid while it is there.
+- **A category is left out:** that category gets its packaged default list.
+- **A site is listed twice:** in one category the repeat is dropped. In two
+  categories the file is refused.
+- **Refused** (empty, no categories, not valid, a symlink, wrong owner or
+  mode): focusd still runs, with the lists it would use if the file were
+  missing. These may be shorter than yours. The reason is in the journal,
+  `errors` in the status reply includes `blocklist`, `focus status` shows
+  `enforcement degraded: blocklist`, and Waybar shows `degraded`.
+
+### Check and apply a change
+
+Check a candidate file as your desktop user. This needs no root, calendar URL
+or running service, and exits with 0 for a valid file, 1 for an invalid or
+unreadable one, and 2 for wrong usage. It doesn't check owner or mode.
+
+```sh
+/opt/focus/venv/bin/python -I -m focus.blocklist_check blocklist.toml
+```
+
+`/etc/focus` is private, so comparing needs sudo. Then install the file:
+
+```sh
+sudo diff /etc/focus/blocklist.toml blocklist.toml
+sudo install -o root -g root -m 0644 blocklist.toml /etc/focus/blocklist.toml
+```
+
+Reboot to apply it. focusd reads the file only when it starts, and no command
+reloads it. After the reboot, check which lists are in use:
+
+```sh
+focus status
+sudo journalctl -u focusd.service -b | grep -E 'site lists|refused'
+```
+
+Expect `site lists from blocklist.toml` and no `refused` line.
+
+### Move the lists out of config.toml
+
+Copy only the `[categories]` table into a new file. The calendar URL is in
+another table and is not printed:
+
+```sh
+sudo awk '/^[[:space:]]*\[/ { keep = /^[[:space:]]*\[categories\]/ } keep' \
+  /etc/focus/config.toml > blocklist.toml
+```
+
+Read the result, then check, install and reboot as above. If the check fails
+because no category is listed, `config.toml` has no such table: start from the
+example instead. Until you remove the old table, the journal says
+`site lists from blocklist.toml, ignoring [categories] in config.toml`. Once
+you see that, you can delete the table with `sudoedit /etc/focus/config.toml`.
+If you keep it, it is the fallback for a missing or refused `blocklist.toml`.
+
 ## Update an existing install
 
 Review the changes first. Then run the update script from the repository root

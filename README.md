@@ -142,6 +142,10 @@ belongs to one category. The `youtube` category accepts the reviewed
 hostnames in the example. The other categories stay blocked during a YouTube
 override.
 
+The category lists can also live in their own `blocklist.toml` next to the
+config file, with nothing private in it. See
+[the site blocklist file](docs/install.md#site-blocklist-file).
+
 Production uses a private root-owned `/etc/focus/config.toml`, a socket
 at `/run/focus/focus.sock`, and private state under `/var/lib/focus`.
 Set `[apps].desktop_user` to the non-root desktop account in production.

@@ -26,9 +26,15 @@ from .ipc import RESPONSE_LIMIT
 from .service_paths import ConfigError
 
 DEFAULT_CONFIG_PATH = Path("/etc/focus/config.toml")
+# Optional site lists, read from the directory of the config file in use.
+BLOCKLIST_NAME = "blocklist.toml"
 # Every status reply lists the blocked sites, and clients reject a reply over
 # RESPONSE_LIMIT. Half of it leaves room for the other fields.
 BLOCKED_HOSTS_BUDGET = RESPONSE_LIMIT // 2
+
+
+class _MissingFile(ConfigError):
+    """The file does not exist, as opposed to being unreadable."""
 
 
 @dataclass(frozen=True)
@@ -43,27 +49,34 @@ class Config:
     desktop_user: str | None = None
     wind_down_titles: tuple[str, ...] = DEFAULT_WIND_DOWN_TITLES
     wake_titles: tuple[str, ...] = DEFAULT_WAKE_TITLES
+    # Where `categories` came from, and why blocklist.toml was refused, if it was.
+    blocklist_source: str = "the packaged defaults"
+    blocklist_error: str | None = None
 
 
-def _read_config(path: Path, development: bool) -> dict:
+def _read_toml(
+    path: Path, name: str, development: bool, *, forbidden: int, rule: str
+) -> dict:
     # Check the same descriptor we parse. Nonblocking open lets us reject a
     # FIFO without waiting for a writer.
-    def open_config(name: str, flags: int) -> int:
-        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    def open_safely(target: str, flags: int) -> int:
+        return os.open(target, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
     try:
-        with open(path, "rb", opener=open_config) as handle:
+        with open(path, "rb", opener=open_safely) as handle:
             info = fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode):
-                raise ConfigError("configuration must be a regular file")
-            if not development and (info.st_uid != 0 or info.st_mode & 0o077):
-                raise ConfigError("configuration must be root-owned and private (0600)")
+                raise ConfigError(f"{name} must be a regular file")
+            if not development and (info.st_uid != 0 or info.st_mode & forbidden):
+                raise ConfigError(f"{name} must be {rule}")
             try:
                 return tomllib.load(handle)
-            except ValueError:
-                raise ConfigError("configuration is not valid UTF-8 TOML") from None
+            except (ValueError, RecursionError):
+                raise ConfigError(f"{name} is not valid UTF-8 TOML") from None
+    except FileNotFoundError:
+        raise _MissingFile(f"{name} does not exist") from None
     except OSError:
-        raise ConfigError("cannot read configuration as a regular file") from None
+        raise ConfigError(f"cannot read {name} as a regular file") from None
 
 
 def _check_keys(table: dict, name: str, allowed) -> None:
@@ -159,13 +172,43 @@ def _categories(table: dict) -> Mapping[str, tuple[str, ...]]:
     return MappingProxyType(categories)
 
 
+def load_blocklist(
+    path: Path, *, development: bool = False
+) -> tuple[Mapping[str, tuple[str, ...]], frozenset[str]]:
+    """Load a blocklist file: every category, and the names the file lists.
+
+    Categories the file leaves out get their packaged defaults. Outside
+    development the file must be root-owned and writable only by root. It
+    holds nothing private, so others may read it.
+    """
+    data = _read_toml(
+        path,
+        "blocklist",
+        development,
+        forbidden=0o022,
+        rule="root-owned and writable only by root (0644)",
+    )
+    _check_keys(data, "blocklist", ("categories",))
+    table = _table(data, "categories", "categories")
+    if not table:
+        # Most likely a truncated file, so don't quietly use the defaults.
+        raise ConfigError("blocklist must list at least one category")
+    return _categories(table), frozenset(table)
+
+
 def load_config(
     path: Path = DEFAULT_CONFIG_PATH, *, development: bool = False
 ) -> Config:
     """Load settings from a private root file or an explicit development file."""
     if development and path == DEFAULT_CONFIG_PATH:
         raise ConfigError("development mode requires a separate configuration path")
-    data = _read_config(path, development)
+    data = _read_toml(
+        path,
+        "configuration",
+        development,
+        forbidden=0o077,
+        rule="root-owned and private (0600)",
+    )
     _check_keys(
         data, "configuration", ("calendar", "hosts", "categories", "override", "apps")
     )
@@ -191,6 +234,29 @@ def load_config(
     apps = _table(data, "apps", "apps")
     _check_keys(apps, "apps", ("desktop_user",))
 
+    categories = _categories(_table(data, "categories", "categories"))
+    source = (
+        f"[categories] in {path.name}"
+        if data.get("categories")
+        else "the packaged defaults"
+    )
+    blocklist_error = None
+    try:
+        categories, _ = load_blocklist(
+            path.with_name(BLOCKLIST_NAME), development=development
+        )
+    except _MissingFile:
+        pass
+    except ConfigError as exc:
+        # Refusing to start would lift all blocking. Keep the lists above;
+        # focusd reports the error.
+        blocklist_error = str(exc)
+    else:
+        if data.get("categories"):
+            source = f"{BLOCKLIST_NAME}, ignoring {source}"
+        else:
+            source = BLOCKLIST_NAME
+
     return Config(
         calendar_url=_calendar_url(calendar.get("url")),
         lock_keywords=(
@@ -202,7 +268,7 @@ def load_config(
             calendar, "poll_interval_seconds", "calendar", 60
         ),
         hosts_path=_hosts_path(hosts.get("path", "/etc/hosts")),
-        categories=_categories(_table(data, "categories", "categories")),
+        categories=categories,
         youtube_wait_seconds=_seconds(youtube, "wait_seconds", "override.youtube", 300),
         youtube_duration_seconds=_seconds(
             youtube, "duration_seconds", "override.youtube", 1800
@@ -216,4 +282,6 @@ def load_config(
             calendar.get("wake_titles", list(DEFAULT_WAKE_TITLES)),
             "calendar.wake_titles",
         ),
+        blocklist_source=source,
+        blocklist_error=blocklist_error,
     )
