@@ -25,40 +25,46 @@ pytestmark = [
 FAKE_SUDO = """#!/bin/sh
 case "$1" in
     systemctl) ;;
+    sh) echo "sudo sh" >> "$FAKE_LOG" ;;
     *) echo "sudo $*" >> "$FAKE_LOG" ;;
 esac
-if [ "$1" = install ]; then
-    shift
-    [ "$1" = -D ] && { shift; set -- -D "$@"; }
-    exec /usr/bin/python -I -c '
-import subprocess, sys
-args = " ".join(sys.argv[1:]).replace("-o root -g root ", "").split(" ")
-sys.exit(subprocess.call(["/usr/bin/install", *args]))' "$@"
+if [ "$1 $2 $3 $4 $5" = "install -o root -g root" ]; then
+    shift 5
+    exec /usr/bin/install "$@"
 fi
-[ "$1" = systemctl ] && export FAKE_VIA_SUDO="sudo "
+export FAKE_VIA_SUDO="sudo "
 exec "$@"
 """
 
-# The guard is active unless the override exists, like the real drop-in order.
+# FAKE_STATE files hold what systemd has loaded: focusd's state, and whether
+# the override applied at the last reload.
 FAKE_SYSTEMCTL = """#!/bin/sh
 echo "${FAKE_VIA_SUDO:-}systemctl $*" >> "$FAKE_LOG"
+loaded="$FAKE_STATE.override"
 guard=$FAKE_GUARD
-if [ -e "$FAKE_OVERRIDE" ]; then
-    guard=no
-    touch "$FAKE_LOG.lifted"
-fi
-if [ "$FAKE_GUARD" = stuck ]; then
-    guard=yes
-    [ -e "$FAKE_LOG.lifted" ] && guard=no
-fi
+[ "$guard" = stuck ] && guard=yes
+[ -e "$loaded" ] && guard=no
 case "$*" in
     *RefuseManualStop*) echo "$guard" ;;
+    *NeedDaemonReload*)
+        [ -e "$loaded" ] && [ ! -e "$FAKE_OVERRIDE" ] && echo yes || echo no ;;
+    *ActiveState*) cat "$FAKE_STATE" ;;
     *--user*LoadState*) echo "$FAKE_USER_LOAD" ;;
-    *LoadState*) echo "$FAKE_SYSTEM_LOAD" ;;
-    "try-restart focusd.service")
+    daemon-reload)
+        if [ -e "$FAKE_OVERRIDE" ]; then
+            touch "$loaded"
+        elif [ "$FAKE_GUARD" != stuck ]; then
+            rm -f "$loaded"
+        fi
+        ;;
+    "restart focusd.service")
         [ "$guard" = yes ] && exit 1
-        [ "$FAKE_RESTART" = interrupt ] && kill -TERM "$(cat "$FAKE_LOG.pid")"
-        [ "$FAKE_RESTART" = fail ] && exit 1
+        echo active > "$FAKE_STATE"
+        case "$FAKE_RESTART" in
+            interrupt) kill -TERM "$PPID" "$(cat "$FAKE_LOG.pid")" ;;
+            fail) echo failed > "$FAKE_STATE"; exit 1 ;;
+            crash) echo activating > "$FAKE_STATE" ;;
+        esac
         ;;
 esac
 exit 0
@@ -121,10 +127,13 @@ class Install:
         write_executable(self.root / "opt/focus/venv/bin/python", FAKE_PYTHON)
         write_executable(tmp_path / "bin/sudo", FAKE_SUDO)
         write_executable(tmp_path / "bin/systemctl", FAKE_SYSTEMCTL)
+        write_executable(tmp_path / "bin/sleep", "#!/bin/sh\n")
+        self.state = tmp_path / "state"
+        self.state.write_text("active\n")
+        self.loaded_override = tmp_path / "state.override"
 
-    def update(self, guard="no", system="loaded", user="loaded", restart="ok"):
+    def update(self, guard="no", user="loaded", restart="ok"):
         self.log.write_text("")
-        Path(f"{self.log}.lifted").unlink(missing_ok=True)
         stage = self.tmp / "stage"
         stage.mkdir(exist_ok=True)
         result = subprocess.run(
@@ -136,7 +145,7 @@ class Install:
                 "FAKE_LOG": str(self.log),
                 "FAKE_OVERRIDE": str(self.override),
                 "FAKE_GUARD": guard,
-                "FAKE_SYSTEM_LOAD": system,
+                "FAKE_STATE": str(self.state),
                 "FAKE_USER_LOAD": user,
                 "FAKE_RESTART": restart,
             },
@@ -162,7 +171,7 @@ def install(tmp_path):
 
 OVERRIDE = "/run/systemd/system/focusd.service.d/70-update-focus.conf"
 RELOAD = "sudo systemctl daemon-reload"
-RESTART = "sudo systemctl try-restart focusd.service"
+RESTART = "sudo systemctl restart focusd.service"
 RESTART_DISPLAY = "systemctl --user try-restart focus-display.service"
 REMOVE_OVERRIDE = f"sudo rm -f -- {OVERRIDE}"
 REMOVE_PENDING = "sudo rm -f -- /opt/focus/update-pending"
@@ -174,7 +183,8 @@ def test_first_update_installs_everything_and_restarts_both_services(tmp_path):
 
     assert result.returncode == 0, result.stderr
     owned = "sudo install -o root -g root -m"
-    assert log[0] == f"{owned} 0644 /dev/null /opt/focus/update-pending"
+    assert log[0].startswith(f"{owned} 0644 ")
+    assert log[0].endswith("/pending /opt/focus/update-pending")
     assert "install --no-index --no-deps --force-reinstall" in log[1]
     assert log[1].endswith("focus-0-py3-none-any.whl")
     assert log[2] == "sudo /opt/focus/venv/bin/python -I -m pip check"
@@ -247,33 +257,41 @@ def test_guard_is_lifted_only_around_the_focusd_restart(install):
     result, log = install.update(guard="yes")
 
     assert result.returncode == 0, result.stderr
-    assert log[-7].startswith("sudo install -D -o root -g root -m 0644 ")
-    assert log[-7].endswith(f" {OVERRIDE}")
     assert log[-6:] == [
+        "sudo sh",
         RELOAD,
         RESTART,
-        REMOVE_OVERRIDE,
         RELOAD,
         RESTART_DISPLAY,
         REMOVE_PENDING,
     ]
     assert not install.override.exists()
+    assert not install.loaded_override.exists()
 
 
-@pytest.mark.parametrize(("restart", "code"), [("fail", 1), ("interrupt", 143)])
-def test_failed_restart_restores_guard_and_the_next_run_retries(install, restart, code):
+@pytest.mark.parametrize(
+    ("restart", "code"), [("fail", 1), ("crash", 1), ("interrupt", 143)]
+)
+@pytest.mark.parametrize("guard", ["yes", "no"])
+def test_failed_restart_keeps_the_guard_and_the_next_run_retries(
+    install, guard, restart, code
+):
     (install.package / "new.py").write_text("")
 
-    result, log = install.update(guard="yes", restart=restart)
+    result, log = install.update(guard=guard, restart=restart)
 
     assert result.returncode == code
-    assert log[-3:] == [RESTART, REMOVE_OVERRIDE, RELOAD]
+    assert RESTART in log
     assert not install.override.exists()
-    assert install.pending.exists()
+    assert not install.loaded_override.exists()
+    assert install.pending.read_text() == "yes\n"
 
-    result, log = install.update(guard="yes")
+    # The unit can end up dead. The rerun must start it again.
+    install.state.write_text("failed\n")
+    result, log = install.update(guard=guard)
     assert result.returncode == 0, result.stderr
     assert RESTART in log
+    assert install.state.read_text() == "active\n"
     assert not install.pending.exists()
 
 
@@ -287,21 +305,27 @@ def test_guard_that_does_not_come_back_is_an_error(install):
     assert install.pending.exists()
 
 
-def test_leftover_override_is_removed(install):
-    install.override.parent.mkdir(parents=True, exist_ok=True)
-    install.override.write_text("[Unit]\nRefuseManualStop=no\n")
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_leftover_override_is_removed(install, on_disk):
+    install.loaded_override.touch()
+    if on_disk:
+        install.override.parent.mkdir(parents=True, exist_ok=True)
+        install.override.write_text("[Unit]\nRefuseManualStop=no\n")
 
     result, log = install.update(guard="yes")
 
     assert result.returncode == 0, result.stderr
     assert log == [REMOVE_OVERRIDE, RELOAD]
+    assert not install.override.exists()
+    assert not install.loaded_override.exists()
 
 
-def test_units_that_are_not_installed_are_not_restarted(install):
+def test_stopped_or_missing_units_are_left_alone(install):
     (install.package / "new.py").write_text("")
+    install.state.write_text("inactive\n")
 
-    result, log = install.update(system="not-found", user="not-found")
+    result, log = install.update(guard="yes", user="not-found")
 
     assert result.returncode == 0, result.stderr
-    assert not any("try-restart" in line for line in log)
+    assert not any("restart" in line for line in log)
     assert not install.pending.exists()

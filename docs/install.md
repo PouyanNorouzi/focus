@@ -296,10 +296,10 @@ differs. If nothing does, it prints `Already up to date` and doesn't use sudo.
 3. It reinstalls `/opt/focus/focusd-cleanup`, `/usr/local/bin/focus` and
    `/usr/local/bin/focus-display` (root-owned, 0755), each only if it changed.
 4. If the package changed, it restarts focusd with
-   `sudo systemctl try-restart focusd.service`, and the companion with
-   `systemctl --user try-restart focus-display.service` as you. A stopped
-   service stays stopped. A unit that isn't installed is skipped. A changed
-   wrapper alone needs no restart.
+   `sudo systemctl restart focusd.service` if it was running, and checks a few
+   seconds later that it still is. It restarts the companion with
+   `systemctl --user try-restart focus-display.service` as you. A service that
+   was stopped stays stopped. A changed wrapper alone needs no restart.
 
 The restart briefly lifts an active lock: cleanup removes the managed block,
 and the new daemon puts it back from the cached calendar within seconds.
@@ -308,17 +308,19 @@ changed, review and install them by hand and run `sudo systemctl daemon-reload`.
 
 If an update fails or is interrupted, run the script again. A root-owned
 `/opt/focus/update-pending` marks an unfinished package update, so the next run
-repeats the install and the restarts even if the files already match.
+repeats the install and the restarts even if the files already match. It also
+starts focusd again if it was running before the unfinished update.
 
 ### Updates with the stop guard
 
 If the [stop guard](#optional-stop-guard) is active, the script lifts it just
 for the focusd restart, including during a lock. It adds a temporary override,
 `/run/systemd/system/focusd.service.d/70-update-focus.conf`, reloads systemd,
-restarts focusd, then removes the override and reloads again. The
-override is removed even if the restart fails or you press Ctrl-C. The guard's
-own file is never touched. If the script is killed outright, the override lasts until the next
-run or reboot.
+restarts focusd, then removes the override and reloads again. One root process
+does all of this and ignores Ctrl-C and a closed terminal, so the override is
+removed even if the restart fails. The guard's own file is never touched. If
+that process is killed outright, the override lasts until the next run or
+reboot.
 
 If the script reports that it could not restore the guard, remove the override
 and check the settings:

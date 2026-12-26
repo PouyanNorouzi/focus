@@ -11,46 +11,51 @@ fi
 
 cd "$(dirname -- "$0")/.."
 
-# Exists from the first package change until both restarts succeed, so a rerun
-# finishes an interrupted update even though the files already match.
+# Exists from the first package change until the update is complete, so a rerun
+# finishes it even though the files already match. Holds "yes" if focusd was
+# running, so the rerun also starts a focusd that died in between.
 pending=/opt/focus/update-pending
 # Overrides the stop guard during the restart. /run is cleared at boot.
 override=/run/systemd/system/focusd.service.d/70-update-focus.conf
-lifted=no
 
-restore_guard() {
-    if sudo rm -f -- "$override" && sudo systemctl daemon-reload &&
-        [ "$(systemctl show focusd.service -p RefuseManualStop --value)" = yes ]
-    then
-        lifted=no
-        echo "Stop guard restored"
-    else
-        echo "update-focus: could not restore the focusd stop guard." >&2
-        echo "See docs/install.md#update-an-existing-install." >&2
-        return 1
-    fi
+focusd_property() {
+    systemctl show focusd.service -p "$1" --value
 }
 
-finish() {
-    status=$?
-    trap - EXIT
-    trap '' HUP INT TERM
-    if [ "$lifted" = yes ]; then
-        restore_guard || status=1
-    fi
-    rm -rf -- "$stage"
-    exit "$status"
+# One root process lifts the guard, restarts and restores the guard. It ignores
+# signals, so Ctrl-C or a closed terminal can't leave the guard lifted.
+restart_with_guard_lifted() {
+    # shellcheck disable=SC2016
+    sudo sh -c '
+        trap "" HUP INT TERM
+        umask 022
+        override=$1
+        status=0
+        mkdir -p "${override%/*}" &&
+            printf "[Unit]\nRefuseManualStop=no\n" > "$override" &&
+            systemctl daemon-reload &&
+            systemctl restart focusd.service || status=1
+        rm -f -- "$override"
+        systemctl daemon-reload
+        if [ "$(systemctl show focusd.service -p RefuseManualStop --value)" != yes ]
+        then
+            echo "update-focus: could not restore the focusd stop guard." >&2
+            echo "See docs/install.md#updates-with-the-stop-guard." >&2
+            status=1
+        fi
+        exit "$status"
+    ' sh "$override"
 }
 
 stage=$(mktemp -d)
-trap finish EXIT
+trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A killed run can leave the override behind.
-if [ -e "$override" ]; then
-    echo "Removing a leftover stop guard override"
+# A killed run can leave the override behind, on disk or only in systemd.
+if [ -e "$override" ] || [ "$(focusd_property NeedDaemonReload)" = yes ]; then
+    echo "Reloading systemd without any leftover stop guard override"
     sudo rm -f -- "$override"
     sudo systemctl daemon-reload
 fi
@@ -81,7 +86,12 @@ changed=$package_changed
 
 if [ "$package_changed" = yes ]; then
     echo "Installing the focus package"
-    sudo install -o root -g root -m 0644 /dev/null "$pending"
+    case $(focusd_property ActiveState) in
+        active | activating | reloading | deactivating) focusd_was_running=yes ;;
+        *) focusd_was_running=$(cat "$pending" 2>/dev/null || echo no) ;;
+    esac
+    echo "$focusd_was_running" > "$stage/pending"
+    sudo install -o root -g root -m 0644 "$stage/pending" "$pending"
     sudo /opt/focus/venv/bin/python -I -m pip --isolated install \
         --no-index --no-deps --force-reinstall "$wheel"
     sudo /opt/focus/venv/bin/python -I -m pip check
@@ -109,21 +119,25 @@ if [ "$package_changed" = no ]; then
     exit 0
 fi
 
-# try-restart leaves a stopped unit stopped, and fails for a missing one.
-if [ "$(systemctl show focusd.service -p LoadState --value)" = loaded ]; then
-    if [ "$(systemctl show focusd.service -p RefuseManualStop --value)" = yes ]; then
-        echo "Lifting the stop guard for the restart"
-        printf '[Unit]\nRefuseManualStop=no\n' > "$stage/override"
-        lifted=yes
-        sudo install -D -o root -g root -m 0644 "$stage/override" "$override"
-        sudo systemctl daemon-reload
-    fi
+if [ "$focusd_was_running" = yes ]; then
     echo "Restarting focusd"
-    sudo systemctl try-restart focusd.service
-    if [ "$lifted" = yes ]; then
-        restore_guard
+    if [ "$(focusd_property RefuseManualStop)" = yes ]; then
+        echo "Lifting the stop guard for the restart"
+        restart_with_guard_lifted
+    else
+        sudo systemctl restart focusd.service
     fi
+    # systemd reports success once the process starts. Catch an early crash.
+    sleep 3
+    if [ "$(focusd_property ActiveState)" != active ]; then
+        echo "update-focus: focusd is not running after the restart." >&2
+        echo "Check: sudo journalctl -u focusd.service -b" >&2
+        exit 1
+    fi
+else
+    echo "focusd was not running, leaving it stopped"
 fi
+# try-restart leaves a stopped unit stopped, and fails for a missing one.
 if [ "$(systemctl --user show focus-display.service -p LoadState --value)" = loaded ]; then
     echo "Restarting focus-display"
     systemctl --user try-restart focus-display.service
