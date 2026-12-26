@@ -1,7 +1,7 @@
 #!/bin/sh
 # Update an existing root-owned focus install from this checkout.
-# Run as the desktop user. Only the root-owned steps use sudo.
-# See docs/install.md#update-an-existing-install.
+# Installs only what changed. Run as the desktop user. Only the root-owned
+# steps use sudo. See docs/install.md#update-an-existing-install.
 set -eu
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -9,38 +9,123 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 
-# The stop guard refuses a restart. Check before changing anything so focusd
-# never keeps running old code next to a new package.
-guard=$(systemctl show focusd.service -p RefuseManualStop --value)
-if [ "$guard" = yes ]; then
-    echo "update-focus: the focusd stop guard is active." >&2
-    echo "Suspend it first (docs/install.md#emergency-stop-and-maintenance)," >&2
-    echo "then rerun this script and restore the guard." >&2
-    exit 1
-fi
-
 cd "$(dirname -- "$0")/.."
 
+# Exists from the first package change until both restarts succeed, so a rerun
+# finishes an interrupted update even though the files already match.
+pending=/opt/focus/update-pending
+# Overrides the stop guard during the restart. /run is cleared at boot.
+override=/run/systemd/system/focusd.service.d/70-update-focus.conf
+lifted=no
+
+restore_guard() {
+    if sudo rm -f -- "$override" && sudo systemctl daemon-reload &&
+        [ "$(systemctl show focusd.service -p RefuseManualStop --value)" = yes ]
+    then
+        lifted=no
+        echo "Stop guard restored"
+    else
+        echo "update-focus: could not restore the focusd stop guard." >&2
+        echo "See docs/install.md#update-an-existing-install." >&2
+        return 1
+    fi
+}
+
+finish() {
+    status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ "$lifted" = yes ]; then
+        restore_guard || status=1
+    fi
+    rm -rf -- "$stage"
+    exit "$status"
+}
+
 stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-/usr/bin/python -I -m pip --isolated wheel \
-    --no-index --no-deps --no-build-isolation --wheel-dir "$stage" .
+# A killed run can leave the override behind.
+if [ -e "$override" ]; then
+    echo "Removing a leftover stop guard override"
+    sudo rm -f -- "$override"
+    sudo systemctl daemon-reload
+fi
+
+# Build from a copy: a build/ directory in the checkout can hold deleted modules.
+mkdir "$stage/src" "$stage/new"
+cp -r pyproject.toml focus "$stage/src/"
+/usr/bin/python -I -m pip --isolated wheel --quiet \
+    --no-index --no-deps --no-build-isolation --wheel-dir "$stage" "$stage/src"
 wheel=$(echo "$stage"/focus-*.whl)
+/usr/bin/python -I -m zipfile -e "$wheel" "$stage/new"
 
-sudo /opt/focus/venv/bin/python -I -m pip --isolated install \
-    --no-index --no-deps --force-reinstall "$wheel"
-sudo /opt/focus/venv/bin/python -I -m pip check
-# Post-stop cleanup runs from this copy, so it must match the package.
-sudo install -o root -g root -m 0600 "$wheel" /opt/focus/recovery.whl
-sudo install -o root -g root -m 0755 deploy/focusd-cleanup /opt/focus/focusd-cleanup
-sudo install -o root -g root -m 0755 deploy/focus /usr/local/bin/focus
-sudo install -o root -g root -m 0755 deploy/focus-display /usr/local/bin/focus-display
+site=$(/opt/focus/venv/bin/python -I -c \
+    'import sysconfig; print(sysconfig.get_path("purelib"))')
+
+package_matches() {
+    diff -rq --exclude=__pycache__ "$stage/new/focus" "$site/focus" &&
+        cmp "$stage"/new/focus-*.dist-info/METADATA "$site"/focus-*.dist-info/METADATA &&
+        cmp "$stage"/new/focus-*.dist-info/entry_points.txt \
+            "$site"/focus-*.dist-info/entry_points.txt
+}
+
+package_changed=no
+if [ -e "$pending" ] || ! package_matches >/dev/null 2>&1; then
+    package_changed=yes
+fi
+changed=$package_changed
+
+if [ "$package_changed" = yes ]; then
+    echo "Installing the focus package"
+    sudo install -o root -g root -m 0644 /dev/null "$pending"
+    sudo /opt/focus/venv/bin/python -I -m pip --isolated install \
+        --no-index --no-deps --force-reinstall "$wheel"
+    sudo /opt/focus/venv/bin/python -I -m pip check
+    # Post-stop cleanup runs from this copy, so it must match the package.
+    sudo install -o root -g root -m 0600 "$wheel" /opt/focus/recovery.whl
+fi
+
+install_if_changed() {
+    if ! cmp -s "$1" "$2"; then
+        echo "Installing $2"
+        sudo install -o root -g root -m 0755 "$1" "$2"
+        changed=yes
+    fi
+}
+
+install_if_changed deploy/focusd-cleanup /opt/focus/focusd-cleanup
+install_if_changed deploy/focus /usr/local/bin/focus
+install_if_changed deploy/focus-display /usr/local/bin/focus-display
+
+if [ "$changed" = no ]; then
+    echo "Already up to date"
+fi
+# The units run the package directly, so a changed wrapper needs no restart.
+if [ "$package_changed" = no ]; then
+    exit 0
+fi
 
 # try-restart leaves a stopped unit stopped, and fails for a missing one.
 if [ "$(systemctl show focusd.service -p LoadState --value)" = loaded ]; then
+    if [ "$(systemctl show focusd.service -p RefuseManualStop --value)" = yes ]; then
+        echo "Lifting the stop guard for the restart"
+        printf '[Unit]\nRefuseManualStop=no\n' > "$stage/override"
+        lifted=yes
+        sudo install -D -o root -g root -m 0644 "$stage/override" "$override"
+        sudo systemctl daemon-reload
+    fi
+    echo "Restarting focusd"
     sudo systemctl try-restart focusd.service
+    if [ "$lifted" = yes ]; then
+        restore_guard
+    fi
 fi
 if [ "$(systemctl --user show focus-display.service -p LoadState --value)" = loaded ]; then
+    echo "Restarting focus-display"
     systemctl --user try-restart focus-display.service
 fi
+sudo rm -f -- "$pending"

@@ -52,7 +52,7 @@ Behavior:
 - YouTube override: the CLI asks, `focusd` waits, then YouTube entries come off. It ends at the block's end or after a time limit, whichever is first, and then YouTube is blocked again for the rest of the block.
 - Manual `focus on [minutes]` works any time. Manual off is not available during a calendar lock.
 - Failure behavior: if the calendar cannot be fetched, use the last good copy for events it already holds; if there is nothing cached, stay open. On start or stop of the service, reconcile the hosts file with the marked section so a crash never leaves stale entries.
-- Emergency exit: stop the service as root. The [optional systemd stop guard](install.md#optional-stop-guard) refuses direct stops and restarts even under sudo, and restarts the daemon after a clean process exit. With the guard enabled, suspend its drop-in and reload systemd before stopping the service. The guard adds friction to an impulsive stop while preserving the desktop account's sudo access.
+- Emergency exit: stop the service as root. The [optional systemd stop guard](install.md#optional-stop-guard) refuses direct stops and restarts even under sudo, and restarts the daemon after a clean process exit. With the guard enabled, suspend its drop-in and reload systemd before stopping the service. The one exception is the [update script](install.md#update-an-existing-install), which lifts the guard for the restart when the package changed, even during a lock, and then restores it. The guard adds friction to an impulsive stop while preserving the desktop account's sudo access.
 
 Waybar sketch:
 ```

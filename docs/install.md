@@ -128,6 +128,8 @@ only to `focusd.service`. It refuses a direct stop or restart even under sudo.
 It also restarts the daemon after an unexpected clean exit, subject to the
 unit's existing restart delay and rate limit. Normal shutdown still stops
 the service and runs its cleanup.
+The [update script](#update-an-existing-install) lifts the guard while it
+restarts focusd, and then restores it.
 
 For the first installation, review the drop-in and get explicit approval for
 sudo and systemd changes. From the repository root, install it and confirm
@@ -283,43 +285,52 @@ steps:
 deploy/update-focus
 ```
 
-The script:
+The script compares the checkout with the install and changes only what
+differs. If nothing does, it prints `Already up to date` and doesn't use sudo.
 
-1. Builds a wheel from the checkout with the system Python.
-2. Reinstalls it into `/opt/focus/venv` and runs `pip check`.
-3. Copies the same wheel to `/opt/focus/recovery.whl` (root-owned, 0600), so
-   cleanup after a stop matches the installed package.
-4. Reinstalls `/opt/focus/focusd-cleanup`, `/usr/local/bin/focus` and
-   `/usr/local/bin/focus-display` (root-owned, 0755).
-5. Restarts focusd with `sudo systemctl try-restart focusd.service`, and the
-   companion with `systemctl --user try-restart focus-display.service` as you.
-   A stopped service stays stopped. A unit that isn't installed is skipped.
+1. It builds a wheel with the system Python and compares its contents with the
+   package in `/opt/focus/venv`.
+2. If the package changed, it reinstalls it, runs `pip check`, and copies the
+   same wheel to `/opt/focus/recovery.whl` (root-owned, 0600), so cleanup after
+   a stop matches the installed package.
+3. It reinstalls `/opt/focus/focusd-cleanup`, `/usr/local/bin/focus` and
+   `/usr/local/bin/focus-display` (root-owned, 0755), each only if it changed.
+4. If the package changed, it restarts focusd with
+   `sudo systemctl try-restart focusd.service`, and the companion with
+   `systemctl --user try-restart focus-display.service` as you. A stopped
+   service stays stopped. A unit that isn't installed is skipped. A changed
+   wrapper alone needs no restart.
 
 The restart briefly lifts an active lock: cleanup removes the managed block,
 and the new daemon puts it back from the cached calendar within seconds.
 The script doesn't install unit files, drop-ins or configuration. If those
 changed, review and install them by hand and run `sudo systemctl daemon-reload`.
 
-The stop guard refuses the restart, so the script checks for the guard first
-and exits without changing anything while it is active. With the guard
-enabled, suspend it as in the
-[maintenance procedure](#emergency-stop-and-maintenance) but leave the service
-running, run the update, and restore the guard:
+If an update fails or is interrupted, run the script again. A root-owned
+`/opt/focus/update-pending` marks an unfinished package update, so the next run
+repeats the install and the restarts even if the files already match.
+
+### Updates with the stop guard
+
+If the [stop guard](#optional-stop-guard) is active, the script lifts it just
+for the focusd restart, including during a lock. It adds a temporary override,
+`/run/systemd/system/focusd.service.d/70-update-focus.conf`, reloads systemd,
+restarts focusd, then removes the override and reloads again. The
+override is removed even if the restart fails or you press Ctrl-C. The guard's
+own file is never touched. If the script is killed outright, the override lasts until the next
+run or reboot.
+
+If the script reports that it could not restore the guard, remove the override
+and check the settings:
 
 ```sh
-sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf \
-  /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled
-sudo systemctl daemon-reload
-deploy/update-focus
-sudo mv /etc/systemd/system/focusd.service.d/60-stop-guard.conf.disabled \
-  /etc/systemd/system/focusd.service.d/60-stop-guard.conf
+sudo rm -f /run/systemd/system/focusd.service.d/70-update-focus.conf
 sudo systemctl daemon-reload
 systemctl show focusd.service -p RefuseManualStop -p Restart
 ```
 
-Expect `RefuseManualStop=yes` and `Restart=always`, then check
-`/usr/local/bin/focus status`. If the service was stopped for maintenance,
-the update leaves it stopped. Start it after restoring the guard.
+Expect `RefuseManualStop=yes` and `Restart=always`. Then run the script again
+to finish the update, and check `/usr/local/bin/focus status`.
 
 ## Arch Python upgrades
 
