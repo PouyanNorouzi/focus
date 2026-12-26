@@ -138,7 +138,9 @@ else
     echo "focusd was not running, leaving it stopped"
 fi
 # try-restart leaves a stopped unit stopped, and fails for a missing one.
-if [ "$(systemctl --user show focus-display.service -p LoadState --value)" = loaded ]; then
+# Assigned first so that an unreachable user session stops the script here.
+display_load=$(systemctl --user show focus-display.service -p LoadState --value)
+if [ "$display_load" = loaded ]; then
     echo "Restarting focus-display"
     systemctl --user try-restart focus-display.service
 fi

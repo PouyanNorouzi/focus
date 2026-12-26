@@ -49,7 +49,10 @@ case "$*" in
     *NeedDaemonReload*)
         [ -e "$loaded" ] && [ ! -e "$FAKE_OVERRIDE" ] && echo yes || echo no ;;
     *ActiveState*) cat "$FAKE_STATE" ;;
-    *--user*LoadState*) echo "$FAKE_USER_LOAD" ;;
+    *--user*LoadState*)
+        [ "$FAKE_USER_LOAD" = unreachable ] && exit 1
+        echo "$FAKE_USER_LOAD"
+        ;;
     daemon-reload)
         if [ -e "$FAKE_OVERRIDE" ]; then
             touch "$loaded"
@@ -328,4 +331,16 @@ def test_stopped_or_missing_units_are_left_alone(install):
 
     assert result.returncode == 0, result.stderr
     assert not any("restart" in line for line in log)
+    assert not install.pending.exists()
+
+
+def test_unreachable_user_session_leaves_the_update_pending(install):
+    (install.package / "new.py").write_text("")
+
+    result, log = install.update(user="unreachable")
+
+    assert result.returncode == 1
+    assert RESTART in log
+    assert install.pending.exists()
+    assert RESTART_DISPLAY in install.update()[1]
     assert not install.pending.exists()

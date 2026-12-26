@@ -303,6 +303,8 @@ differs. If nothing does, it prints `Already up to date` and doesn't use sudo.
 
 The restart briefly lifts an active lock: cleanup removes the managed block,
 and the new daemon puts it back from the cached calendar within seconds.
+A manual `focus on` lock is kept only in memory, so the restart ends it. Run
+`focus on` again after the update if you still want it.
 The script doesn't install unit files, drop-ins or configuration. If those
 changed, review and install them by hand and run `sudo systemctl daemon-reload`.
 
@@ -310,6 +312,10 @@ If an update fails or is interrupted, run the script again. A root-owned
 `/opt/focus/update-pending` marks an unfinished package update, so the next run
 repeats the install and the restarts even if the files already match. It also
 starts focusd again if it was running before the unfinished update.
+
+The script can't tell if an older version of it, or a manual `pip install`,
+stopped halfway. To repeat the full install and restart in that case, run
+`sudo touch /opt/focus/update-pending` and then the script.
 
 ### Updates with the stop guard
 
